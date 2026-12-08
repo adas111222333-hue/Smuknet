@@ -1,0 +1,26 @@
+# SmukNet
+
+Share your phone's mobile data with your laptop over Wi-Fi Direct, like PdaNet,
+but with **UDP support**, so games (CS2 and others), voice chat and QUIC work.
+Traffic leaves from the app's own connections on mobile data, the same way PdaNet does.
+
+## Phone
+1. Build with `./build.sh` (or grab the APK from the GitHub Actions run) and install it.
+2. Open SmukNet → **Start sharing**. Allow "Nearby devices" + notifications.
+3. Tap "Stop Android from killing SmukNet" once.
+
+The screen shows the Wi-Fi name (`DIRECT-sm-SmukNet`) and password.
+
+## Laptop (CachyOS / KDE)
+Wi-Fi AP Picker → **Connect phone**. It joins SmukNet, then starts a virtual
+network adapter (hev-socks5-tunnel) so everything, TCP and UDP, goes
+through the phone.
+
+Other devices: join the Wi-Fi and use SOCKS5 proxy `192.168.49.1:1080`.
+
+## Build
+```
+./build.sh            # → SmukNet.apk
+./build.sh install    # build + install over USB (USB debugging on)
+```
+The first run downloads the Android SDK and Gradle (one time).
