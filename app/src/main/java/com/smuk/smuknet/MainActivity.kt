@@ -2,10 +2,15 @@ package com.smuk.smuknet
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -47,6 +52,14 @@ class MainActivity : Activity() {
     private lateinit var graph: PingGraph
     private lateinit var liveStats: TextView
     private lateinit var batteryCard: LinearLayout
+    private lateinit var wifiCard: LinearLayout
+
+    // the phone's own Wi-Fi connection (not SmukNet's Wi-Fi Direct network)
+    private val wifiNets = mutableSetOf<Network>()
+    private val wifiConnected get() = synchronized(wifiNets) { wifiNets.isNotEmpty() }
+    private var wifiCb: ConnectivityManager.NetworkCallback? = null
+    private var pendingStart = false // went to disconnect Wi-Fi, start when back
+    private var resumed = false
     private var showPass = false
     private var lastDown = 0L
     private var lastUp = 0L
@@ -141,6 +154,18 @@ class MainActivity : Activity() {
         col.addView(power, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
         statusLine = text(15f, Ui.DIM).apply { gravity = Gravity.CENTER }
         col.addView(statusLine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+
+        // phone is on Wi-Fi
+        wifiCard = card(null).apply {
+            background = Ui.round(0xFF2A1F0A.toInt(), dp(20).toFloat(), dp(1), Ui.AMBER)
+            addView(text(14f, Ui.AMBER).apply {
+                text = "Your phone is also connected to a Wi-Fi network. SmukNet still uses mobile data, " +
+                    "but the phone's Wi-Fi radio has to share time with that network, which can cause lag spikes."
+            })
+            addView(button("Disconnect phone Wi-Fi", Ui.AMBER) { openWifiSettings() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            visibility = View.GONE
+        }
 
         // connect
         card("Connect from the laptop").apply {
@@ -362,12 +387,82 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ live state
     override fun onResume() {
         super.onResume()
+        resumed = true
+        watchWifi()
         refresh()
+        // give the Wi-Fi callback a moment to report, then follow up on what the user went to do
+        ui.postDelayed({ afterWifiSettings() }, 1500)
     }
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         ui.removeCallbacks(tick)
+        wifiCb?.let { try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Exception) {} }
+        wifiCb = null
+        synchronized(wifiNets) { wifiNets.clear() }
+    }
+
+    /** Tracks whether the phone itself is connected to a Wi-Fi network (Wi-Fi Direct doesn't count). */
+    private fun watchWifi() {
+        if (wifiCb != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                synchronized(wifiNets) { wifiNets.add(network) }
+            }
+
+            override fun onLost(network: Network) {
+                synchronized(wifiNets) { wifiNets.remove(network) }
+            }
+        }
+        try {
+            getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb
+            )
+            wifiCb = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun openWifiSettings() {
+        toast("Tap your Wi-Fi network → Disconnect. Keep Wi-Fi itself ON.")
+        try {
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.Panel.ACTION_WIFI))
+        }
+    }
+
+    /** Back from Wi-Fi settings: start sharing if Wi-Fi got disconnected; offer to rejoin after stopping. */
+    private fun afterWifiSettings() {
+        if (isFinishing || !resumed) return
+        val prefs = TetherService.prefs(this)
+        if (pendingStart) {
+            pendingStart = false
+            if (!wifiConnected) {
+                prefs.edit().putBoolean("rejoin", true).apply()
+                toast("Wi-Fi disconnected — starting SmukNet")
+                start(checkWifi = false)
+            } else start() // still connected: ask again (with "Start anyway")
+        } else if (!TetherService.running && prefs.getBoolean("rejoin", false)) {
+            offerRejoin()
+        }
+    }
+
+    private fun offerRejoin() {
+        val prefs = TetherService.prefs(this)
+        prefs.edit().putBoolean("rejoin", false).apply()
+        if (wifiConnected) return // Android already rejoined by itself
+        AlertDialog.Builder(this)
+            .setTitle("Reconnect to Wi-Fi?")
+            .setMessage("You disconnected the phone's Wi-Fi for SmukNet. Want to rejoin it now?")
+            .setPositiveButton("Open Wi-Fi") { _, _ ->
+                try { startActivity(Intent(Settings.Panel.ACTION_WIFI)) } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     private val tick = Runnable { refresh() }
@@ -376,7 +471,7 @@ class MainActivity : Activity() {
 
     private fun restartService() {
         startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
-        ui.postDelayed({ start() }, 2500)
+        ui.postDelayed({ start(checkWifi = false) }, 2500)
     }
 
     private fun bytes(b: Long) = when {
@@ -452,6 +547,8 @@ class MainActivity : Activity() {
             "Sharing" + (if (TetherService.pingMs >= 0) " · ${TetherService.pingMs} ms" else "")
         } else st
 
+        wifiCard.visibility = if (on && wifiConnected) View.VISIBLE else View.GONE
+
         val pm = getSystemService(PowerManager::class.java)
         batteryCard.visibility = if (pm.isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE
 
@@ -471,6 +568,13 @@ class MainActivity : Activity() {
     private fun onToggle() {
         if (TetherService.running) {
             startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
+            if (TetherService.prefs(this).getBoolean("rejoin", false)) {
+                // give Android a few seconds to rejoin by itself before asking
+                ui.postDelayed({
+                    // only if still on screen; otherwise it's offered when the app is opened again
+                    if (resumed && !TetherService.running && TetherService.prefs(this).getBoolean("rejoin", false)) offerRejoin()
+                }, 5000)
+            }
             return
         }
         val need = mutableListOf<String>()
@@ -496,11 +600,28 @@ class MainActivity : Activity() {
         else toast("SmukNet needs the Nearby devices permission for Wi-Fi Direct")
     }
 
-    private fun start() {
+    private fun start(checkWifi: Boolean = true) {
         val wm = applicationContext.getSystemService(WifiManager::class.java)
         if (!wm.isWifiEnabled) {
             toast("Turn Wi-Fi on first (it doesn't need to be connected to anything)")
             startActivity(Intent(Settings.Panel.ACTION_WIFI))
+            return
+        }
+        if (checkWifi && wifiConnected) {
+            AlertDialog.Builder(this)
+                .setTitle("Phone is on Wi-Fi")
+                .setMessage(
+                    "SmukNet always uses mobile data, but the phone's Wi-Fi radio would have to share time " +
+                        "with that network — that can cause lag spikes.\n\n" +
+                        "Disconnect it first (keep Wi-Fi itself ON). SmukNet starts by itself when you come back, " +
+                        "and offers to reconnect when you stop."
+                )
+                .setPositiveButton("Disconnect Wi-Fi") { _, _ ->
+                    pendingStart = true
+                    openWifiSettings()
+                }
+                .setNegativeButton("Start anyway") { _, _ -> start(checkWifi = false) }
+                .show()
             return
         }
         startForegroundService(Intent(this, TetherService::class.java))
