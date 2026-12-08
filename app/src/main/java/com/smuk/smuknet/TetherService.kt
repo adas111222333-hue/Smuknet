@@ -32,7 +32,8 @@ class TetherService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.smuk.smuknet.STOP"
-        const val NETWORK_NAME = "DIRECT-sm-SmukNet"
+        const val NAME_PREFIX = "DIRECT-sm-"
+        const val DEFAULT_NAME = "SmukNet"
         const val SOCKS_PORT = 1080
         private const val CHANNEL = "smuknet"
         private const val NOTIF_ID = 1
@@ -47,6 +48,11 @@ class TetherService : Service() {
         val stats = Stats()
 
         fun prefs(c: Context) = c.getSharedPreferences("smuknet", Context.MODE_PRIVATE)
+
+        fun networkName(c: Context) = NAME_PREFIX + (prefs(c).getString("name", null) ?: DEFAULT_NAME)
+
+        /** "auto", "2" or "5" */
+        fun band(c: Context) = prefs(c).getString("band", "5") ?: "5"
 
         fun passphrase(c: Context): String {
             val p = prefs(c)
@@ -129,7 +135,7 @@ class TetherService : Service() {
     @SuppressLint("MissingPermission")
     private fun createGroup() {
         val ch = channel ?: return
-        val prefer5 = prefs(this).getBoolean("prefer5", true) && tries == 0
+        val band = band(this)
         p2p.removeGroup(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() = go()
             override fun onFailure(reason: Int) = go()
@@ -137,11 +143,16 @@ class TetherService : Service() {
                 main.postDelayed({
                     if (stopping) return@postDelayed
                     val cfg = WifiP2pConfig.Builder()
-                        .setNetworkName(NETWORK_NAME)
+                        .setNetworkName(networkName(this@TetherService))
                         .setPassphrase(passphrase(this@TetherService))
                         .enablePersistentMode(false)
                         .setGroupOperatingBand(
-                            if (prefer5) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO
+                            when {
+                                tries > 0 -> WifiP2pConfig.GROUP_OWNER_BAND_AUTO // fallback if the band failed
+                                band == "5" -> WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
+                                band == "2" -> WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
+                                else -> WifiP2pConfig.GROUP_OWNER_BAND_AUTO
+                            }
                         )
                         .build()
                     p2p.createGroup(ch, cfg, object : WifiP2pManager.ActionListener {
@@ -175,7 +186,7 @@ class TetherService : Service() {
                 else fail("Wi-Fi Direct group didn't come up")
                 return@requestGroupInfo
             }
-            ssid = g.networkName ?: NETWORK_NAME
+            ssid = g.networkName ?: networkName(this)
             pass = g.passphrase ?: passphrase(this)
             p2p.requestConnectionInfo(ch) { info ->
                 val go = info?.groupOwnerAddress ?: InetAddress.getByName("192.168.49.1")

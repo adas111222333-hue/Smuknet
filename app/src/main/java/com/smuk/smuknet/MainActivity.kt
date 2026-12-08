@@ -18,6 +18,10 @@ import android.provider.Settings
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.text.InputType
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -31,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var toggle: Button
     private lateinit var battery: Button
     private var normalColor = Color.GRAY
+    private var showPass = false
     private val ui = Handler(Looper.getMainLooper())
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -62,6 +67,7 @@ class MainActivity : Activity() {
         info = text(17f).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
+            setOnClickListener { showPass = !showPass; refresh(false) }
         }
         col.addView(info)
 
@@ -81,11 +87,57 @@ class MainActivity : Activity() {
             isChecked = prefs.getBoolean("lowlat", true)
             setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("lowlat", c).apply() }
         })
-        col.addView(CheckBox(this).apply {
-            text = "Prefer 5 GHz (faster, lower ping; falls back automatically)"
-            isChecked = prefs.getBoolean("prefer5", true)
-            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("prefer5", c).apply() }
-        })
+
+        // ---- settings
+        col.addView(text(20f, true).apply { text = "\nSettings"; })
+        col.addView(text(14f).apply { text = "Wi-Fi name (Android always puts ${TetherService.NAME_PREFIX} in front)"; alpha = 0.7f })
+        val nameEdit = EditText(this).apply {
+            setSingleLine()
+            setText(prefs.getString("name", TetherService.DEFAULT_NAME))
+        }
+        col.addView(nameEdit)
+        col.addView(text(14f).apply { text = "Password (8–63 characters)"; alpha = 0.7f })
+        val passEdit = EditText(this).apply {
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            typeface = Typeface.MONOSPACE
+            setText(TetherService.passphrase(this@MainActivity))
+        }
+        col.addView(passEdit)
+        col.addView(text(14f).apply { text = "Wi-Fi band"; alpha = 0.7f })
+        val bands = listOf("5" to "5 GHz (fastest, lowest ping)", "2" to "2.4 GHz (longer range)", "auto" to "Auto")
+        val bandGroup = RadioGroup(this)
+        bands.forEachIndexed { i, (key, label) ->
+            bandGroup.addView(RadioButton(this).apply {
+                id = 100 + i
+                text = label
+                isChecked = TetherService.band(this@MainActivity) == key
+            })
+        }
+        col.addView(bandGroup)
+        col.addView(Button(this).apply {
+            text = "Save settings"
+            setOnClickListener {
+                val name = nameEdit.text.toString().trim()
+                val pass = passEdit.text.toString()
+                when {
+                    name.isEmpty() || name.length > 22 ->
+                        toast("Name must be 1–22 characters")
+                    !name.all { it.isLetterOrDigit() || it in " -_." } ->
+                        toast("Name: letters, numbers, spaces, - _ . only")
+                    pass.length !in 8..63 || !pass.all { it.code in 32..126 } ->
+                        toast("Password must be 8–63 normal characters")
+                    else -> {
+                        val band = bands.getOrNull(bandGroup.checkedRadioButtonId - 100)?.first ?: "5"
+                        prefs.edit().putString("name", name).putString("pass", pass).putString("band", band).apply()
+                        if (TetherService.running) {
+                            toast("Saved — restarting sharing…")
+                            restartService()
+                        } else toast("Saved")
+                    }
+                }
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         battery = Button(this).apply {
             text = "Stop Android from killing SmukNet (battery)"
@@ -96,7 +148,8 @@ class MainActivity : Activity() {
         col.addView(text(14f).apply {
             alpha = 0.7f
             text = "\nOn the laptop: open Wi-Fi AP Picker and press “Connect phone”. " +
-                "It finds SmukNet, asks for the password above once, and sets everything up.\n\n" +
+                "It finds the phone (any name), asks for the password above once, and sets everything up. " +
+                "If you change the password, the laptop will ask for the new one.\n\n" +
                 "Other devices: join the Wi-Fi above and set a SOCKS5 proxy to " +
                 "192.168.49.1:${TetherService.SOCKS_PORT}."
         })
@@ -114,7 +167,14 @@ class MainActivity : Activity() {
         ui.removeCallbacksAndMessages(null)
     }
 
-    private fun refresh() {
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    private fun restartService() {
+        startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
+        ui.postDelayed({ start() }, 2500)
+    }
+
+    private fun refresh(loop: Boolean = true) {
         val on = TetherService.running
         val st = TetherService.state
         status.text = when {
@@ -131,9 +191,9 @@ class MainActivity : Activity() {
                 else -> normalColor
             }
         )
-        info.text = if (on && st == "On")
-            "Wi-Fi:     ${TetherService.ssid}\nPassword:  ${TetherService.pass}"
-        else "Wi-Fi:     ${TetherService.NETWORK_NAME}\nPassword:  ${TetherService.passphrase(this)}"
+        val ssid = if (on && st == "On") TetherService.ssid else TetherService.networkName(this)
+        val pw = if (on && st == "On") TetherService.pass else TetherService.passphrase(this)
+        info.text = "Wi-Fi:     $ssid\nPassword:  ${if (showPass) pw else "•".repeat(pw.length) + "  (tap to show)"}"
 
         val s = TetherService.stats
         val mb = { b: Long -> "%.1f MB".format(b / 1_048_576.0) }
@@ -152,7 +212,7 @@ class MainActivity : Activity() {
         }
         val pm = getSystemService(PowerManager::class.java)
         battery.visibility = if (pm.isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE
-        ui.postDelayed({ refresh() }, 1000)
+        if (loop) ui.postDelayed({ refresh() }, 1000)
     }
 
     private fun onToggle() {
