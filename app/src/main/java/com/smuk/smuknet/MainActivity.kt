@@ -273,8 +273,19 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         }
 
+        // the other side: this phone gets internet from another phone running SmukNet
+        card("Need internet instead?").apply {
+            addView(text(14f, Ui.DIM).apply {
+                text = "Get internet from another Android phone that's sharing with SmukNet."
+            })
+            addView(button("Get internet from another phone  ›", 0xFF1F2937.toInt()) {
+                startActivity(Intent(this@MainActivity, ConnectActivity::class.java))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+
         col.addView(text(12f, Ui.DIM).apply {
-            text = "Other devices: join the Wi-Fi above and use SOCKS5 proxy 192.168.49.1:${TetherService.SOCKS_PORT}."
+            text = "Other Android phones: install SmukNet → “Get internet from another phone”. " +
+                "Anything else: join the Wi-Fi above and use SOCKS5 proxy 192.168.49.1:${TetherService.SOCKS_PORT}."
             setPadding(dp(4), dp(16), dp(4), 0)
         })
 
@@ -566,6 +577,10 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ actions
     private fun onToggle() {
+        if (!TetherService.running && ClientVpnService.running) {
+            toast("This phone is getting internet from another phone — disconnect that first")
+            return
+        }
         if (TetherService.running) {
             startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
             if (TetherService.prefs(this).getBoolean("rejoin", false)) {

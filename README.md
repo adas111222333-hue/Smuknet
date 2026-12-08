@@ -15,6 +15,12 @@ Traffic leaves from the app's own connections on mobile data, the same way PdaNe
 - Game boost: low-latency mode, game packets on Wi-Fi's priority queue, urgent-priority UDP relay
 - Settings: Wi-Fi name, password, band
 
+## Another Android phone
+Install SmukNet on it too → **Get internet from another phone** → type the password shown
+on the sharing phone → tap the button. Android asks once to connect to the other phone and
+once to allow SmukNet's VPN. Everything on that phone (games and UDP included) then goes
+through the sharing phone. Uses hev-socks5-tunnel (MIT, `app/libs/`).
+
 ## Laptop (CachyOS / KDE)
 Wi-Fi AP Picker → **Connect phone**. It joins SmukNet, then starts a virtual
 network adapter (hev-socks5-tunnel) so everything, TCP and UDP, goes

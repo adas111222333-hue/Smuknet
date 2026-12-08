@@ -11,8 +11,8 @@ android {
         applicationId = "com.smuk.smuknet"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     // Same key for local builds and GitHub builds, so updates install over each other.
@@ -42,8 +42,16 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    packaging {
+        jniLibs.useLegacyPackaging = false
+    }
     lint {
         checkReleaseBuilds = false // faster builds; nothing here needs lint to block a release
         abortOnError = false
     }
+}
+
+dependencies {
+    // hev-socks5-tunnel (MIT): the tunnel engine for "Get internet from another phone"
+    implementation(files("libs/hev-socks5-tunnel.aar"))
 }
