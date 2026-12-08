@@ -6,10 +6,14 @@ Traffic leaves from the app's own connections on mobile data, the same way PdaNe
 
 ## Phone
 1. Build with `./build.sh` (or grab the APK from the GitHub Actions run) and install it.
-2. Open SmukNet → **Start sharing**. Allow "Nearby devices" + notifications.
-3. Tap "Stop Android from killing SmukNet" once.
+2. Open SmukNet → tap the big button. Allow "Nearby devices" + notifications.
+3. Tap "Allow running in background" once.
 
-The screen shows the Wi-Fi name (`DIRECT-sm-SmukNet`) and password.
+- Live mobile ping graph with jitter/loss + 5G/LTE label, live speed, devices
+- **Black screen**: screen goes black (stays on so Wi-Fi stays in low-latency mode);
+  tap to show "slide to unlock"
+- Game boost: low-latency mode, game packets on Wi-Fi's priority queue, urgent-priority UDP relay
+- Settings: Wi-Fi name, password, band
 
 ## Laptop (CachyOS / KDE)
 Wi-Fi AP Picker → **Connect phone**. It joins SmukNet, then starts a virtual

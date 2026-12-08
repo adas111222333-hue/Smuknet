@@ -1,6 +1,7 @@
 package com.smuk.smuknet
 
 import android.net.Network
+import android.os.Process
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.IOException
@@ -182,10 +183,23 @@ class Socks5Server(
         try { r.close() } catch (_: Exception) {}
     }
 
+    /** UDP relay threads run at the same priority Android gives audio, so they're never kept waiting. */
+    private fun urgent() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun udpAssociate(c: Socket, inp: InputStream, out: OutputStream) {
         val local = c.localAddress
         val relay = DatagramSocket(InetSocketAddress(local, 0))
+        // Game packets ride Wi-Fi's "voice" queue (DSCP EF → WMM AC_VO): they skip ahead
+        // of downloads instead of waiting behind them.
+        try { relay.trafficClass = 0xB8 } catch (_: Exception) {}
+        try { relay.receiveBufferSize = 1 shl 20; relay.sendBufferSize = 1 shl 20 } catch (_: Exception) {}
         val ext = DatagramSocket()
+        try { ext.receiveBufferSize = 1 shl 20; ext.sendBufferSize = 1 shl 20 } catch (_: Exception) {}
         try {
             net()?.bindSocket(ext)
         } catch (_: Exception) {
@@ -197,6 +211,7 @@ class Socks5Server(
 
         // laptop -> internet
         val t1 = thread(isDaemon = true) {
+            urgent()
             val buf = ByteArray(65535)
             val pkt = DatagramPacket(buf, buf.size)
             try {
@@ -247,6 +262,7 @@ class Socks5Server(
 
         // internet -> laptop
         val t2 = thread(isDaemon = true) {
+            urgent()
             val head = 22
             val buf = ByteArray(65535 + head)
             val pkt = DatagramPacket(buf, head, 65535)

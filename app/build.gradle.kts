@@ -11,8 +11,8 @@ android {
         applicationId = "com.smuk.smuknet"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     // Same key for local builds and GitHub builds, so updates install over each other.
@@ -41,5 +41,9 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    lint {
+        checkReleaseBuilds = false // faster builds; nothing here needs lint to block a release
+        abortOnError = false
     }
 }

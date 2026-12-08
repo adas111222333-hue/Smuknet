@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -15,119 +14,228 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.text.InputType
-import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private lateinit var status: TextView
-    private lateinit var info: TextView
-    private lateinit var statsView: TextView
-    private lateinit var toggle: Button
-    private lateinit var battery: Button
-    private var normalColor = Color.GRAY
-    private var showPass = false
     private val ui = Handler(Looper.getMainLooper())
+    private lateinit var col: LinearLayout
+    private lateinit var power: PowerButton
+    private lateinit var statusLine: TextView
+    private lateinit var netChip: TextView
+    private lateinit var wifiName: TextView
+    private lateinit var wifiPass: TextView
+    private lateinit var liveCard: LinearLayout
+    private lateinit var pingBig: TextView
+    private lateinit var pingSub: TextView
+    private lateinit var graph: PingGraph
+    private lateinit var liveStats: TextView
+    private lateinit var batteryCard: LinearLayout
+    private var showPass = false
+    private var lastDown = 0L
+    private var lastUp = 0L
+    private var lastT = 0L
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    // black screen
+    private lateinit var cover: FrameLayout
+    private lateinit var coverControls: LinearLayout
+    private lateinit var coverStatus: TextView
+    private lateinit var slider: UnlockSlider
+    private var sleeping = false
+
+    private fun dp(v: Int) = Ui.dp(this, v.toFloat())
+
+    // ------------------------------------------------------------ building the screen
+    private fun text(size: Float, color: Int = Ui.TEXT, bold: Boolean = false) = TextView(this).apply {
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+    }
+
+    private fun card(title: String?): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Ui.round(Ui.CARD, dp(20).toFloat(), dp(1), Ui.STROKE)
+        setPadding(dp(18), dp(16), dp(18), dp(16))
+        if (title != null) addView(text(12f, Ui.DIM, true).apply {
+            text = title.uppercase()
+            letterSpacing = 0.08f
+            setPadding(0, 0, 0, dp(8))
+        })
+        col.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+    }
+
+    private fun button(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 15f
+        setTextColor(Color.WHITE)
+        background = Ui.round(color, dp(14).toFloat())
+        minHeight = dp(48)
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+    }
+
+    private fun switch(label: String, key: String, def: Boolean, onChange: () -> Unit = {}) = Switch(this).apply {
+        text = label
+        textSize = 15f
+        setTextColor(Ui.TEXT)
+        isChecked = TetherService.prefs(this@MainActivity).getBoolean(key, def)
+        setPadding(0, dp(6), 0, dp(6))
+        setOnCheckedChangeListener { _, c ->
+            TetherService.prefs(this@MainActivity).edit().putBoolean(key, c).apply()
+            onChange()
+        }
+    }
+
+    private fun edit(value: String, mono: Boolean = false) = EditText(this).apply {
+        setSingleLine()
+        setText(value)
+        setTextColor(Ui.TEXT)
+        setHintTextColor(Ui.DIM)
+        textSize = 16f
+        if (mono) typeface = Typeface.MONOSPACE
+        background = Ui.round(0xFF0F141A.toInt(), dp(12).toFloat(), dp(1), Ui.STROKE)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = TetherService.prefs(this)
+        window.decorView.setBackgroundColor(Ui.BG)
 
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(48), dp(24), dp(24))
+        col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(col); isFillViewport = true }
+        val root = FrameLayout(this)
+        root.addView(scroll)
+
+        // header
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(text(28f, Ui.TEXT, true).apply { text = "SmukNet" }, LinearLayout.LayoutParams(0, -2, 1f))
+        netChip = text(13f, Ui.TEXT, true).apply {
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = Ui.round(Ui.STROKE, dp(12).toFloat())
+            visibility = View.GONE
         }
-        fun text(size: Float, bold: Boolean = false) = TextView(this).apply {
-            textSize = size
-            if (bold) setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(6), 0, dp(6))
-        }
+        header.addView(netChip)
+        col.addView(header)
+        col.addView(text(14f, Ui.DIM).apply { text = "Phone data → laptop over Wi-Fi Direct. Games & UDP included." })
 
-        col.addView(text(30f, true).apply { text = "SmukNet" })
-        col.addView(text(14f).apply {
-            text = "Share mobile data with your laptop over Wi-Fi Direct — games and UDP included."
-            alpha = 0.7f
-        })
+        // power
+        power = PowerButton(this).apply { setOnClickListener { onToggle() } }
+        col.addView(power, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        statusLine = text(15f, Ui.DIM).apply { gravity = Gravity.CENTER }
+        col.addView(statusLine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
 
-        status = text(20f, true)
-        normalColor = status.currentTextColor
-        col.addView(status)
-
-        info = text(17f).apply {
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
-            setOnClickListener { showPass = !showPass; refresh(false) }
-        }
-        col.addView(info)
-
-        statsView = text(15f)
-        col.addView(statsView)
-
-        toggle = Button(this).apply {
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            minHeight = dp(64)
-            setOnClickListener { onToggle() }
-        }
-        col.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16); bottomMargin = dp(16) })
-
-        col.addView(CheckBox(this).apply {
-            text = "Low-latency mode (games) — keeps the radio awake while in use, ~1 MB/hour"
-            isChecked = prefs.getBoolean("lowlat", true)
-            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("lowlat", c).apply() }
-        })
-
-        // ---- settings
-        col.addView(text(20f, true).apply { text = "\nSettings"; })
-        col.addView(text(14f).apply { text = "Wi-Fi name (Android always puts ${TetherService.NAME_PREFIX} in front)"; alpha = 0.7f })
-        val nameEdit = EditText(this).apply {
-            setSingleLine()
-            setText(prefs.getString("name", TetherService.DEFAULT_NAME))
-        }
-        col.addView(nameEdit)
-        col.addView(text(14f).apply { text = "Password (8–63 characters)"; alpha = 0.7f })
-        val passEdit = EditText(this).apply {
-            setSingleLine()
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            typeface = Typeface.MONOSPACE
-            setText(TetherService.passphrase(this@MainActivity))
-        }
-        col.addView(passEdit)
-        col.addView(text(14f).apply { text = "Wi-Fi band"; alpha = 0.7f })
-        val bands = listOf("5" to "5 GHz (fastest, lowest ping)", "2" to "2.4 GHz (longer range)", "auto" to "Auto")
-        val bandGroup = RadioGroup(this)
-        bands.forEachIndexed { i, (key, label) ->
-            bandGroup.addView(RadioButton(this).apply {
-                id = 100 + i
-                text = label
-                isChecked = TetherService.band(this@MainActivity) == key
+        // connect
+        card("Connect from the laptop").apply {
+            wifiName = text(17f, Ui.TEXT).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
+            wifiPass = text(17f, Ui.TEXT).apply {
+                typeface = Typeface.MONOSPACE
+                setPadding(0, dp(6), 0, 0)
+                setOnClickListener { showPass = !showPass; refresh(false) }
+            }
+            addView(wifiName)
+            addView(wifiPass)
+            addView(text(13f, Ui.DIM).apply {
+                text = "Wi-Fi AP Picker → Connect phone. It finds the phone and asks for this password once."
+                setPadding(0, dp(8), 0, 0)
             })
         }
-        col.addView(bandGroup)
-        col.addView(Button(this).apply {
-            text = "Save settings"
-            setOnClickListener {
+
+        // live
+        liveCard = card("Mobile network ping (phone → internet)").apply {
+            val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.BOTTOM }
+            pingBig = text(38f, Ui.TEXT, true)
+            pingSub = text(14f, Ui.DIM).apply { setPadding(dp(12), 0, 0, dp(8)) }
+            row.addView(pingBig)
+            row.addView(pingSub)
+            addView(row)
+            graph = PingGraph(this@MainActivity)
+            addView(graph, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            liveStats = text(14f, Ui.DIM).apply { setPadding(0, dp(10), 0, 0) }
+            addView(liveStats)
+        }
+
+        // game boost
+        card("Game boost").apply {
+            addView(switch("Low-latency mode — keeps the radio awake while in use (~1 MB/hour)", "lowlat", true))
+            addView(switch("Keep screen on while sharing (keeps Wi-Fi in low-latency mode)", "keepon", true) { refresh(false) })
+            addView(button("☾  Black screen", 0xFF1F2937.toInt()) { startSleep() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            addView(button("Mobile network settings", 0xFF1F2937.toInt()) { openNetworkSettings() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            addView(text(13f, Ui.DIM).apply {
+                text = "Jitter every few seconds? 5G often hops between 5G and 4G. " +
+                    "Set Preferred network type to 4G/LTE and compare the graph above."
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
+        // battery warning
+        batteryCard = card(null).apply {
+            background = Ui.round(0xFF2A1F0A.toInt(), dp(20).toFloat(), dp(1), Ui.AMBER)
+            addView(text(14f, Ui.AMBER).apply { text = "Android may kill SmukNet in the background." })
+            addView(button("Allow running in background", Ui.AMBER) { askBattery() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+
+        // settings (collapsible)
+        card(null).apply {
+            val body = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+            val head = text(16f, Ui.TEXT, true).apply { text = "Settings  ▸" }
+            head.setOnClickListener {
+                body.visibility = if (body.visibility == View.GONE) View.VISIBLE else View.GONE
+                head.text = if (body.visibility == View.GONE) "Settings  ▸" else "Settings  ▾"
+            }
+            addView(head)
+            addView(body)
+
+            body.addView(text(13f, Ui.DIM).apply {
+                text = "Wi-Fi name (Android always puts ${TetherService.NAME_PREFIX} in front)"
+                setPadding(0, dp(12), 0, dp(4))
+            })
+            val nameEdit = edit(prefs.getString("name", TetherService.DEFAULT_NAME) ?: TetherService.DEFAULT_NAME)
+            body.addView(nameEdit)
+            body.addView(text(13f, Ui.DIM).apply { text = "Password (8–63 characters)"; setPadding(0, dp(12), 0, dp(4)) })
+            val passEdit = edit(TetherService.passphrase(this@MainActivity), true).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            }
+            body.addView(passEdit)
+            body.addView(text(13f, Ui.DIM).apply { text = "Wi-Fi band"; setPadding(0, dp(12), 0, dp(4)) })
+            val bands = listOf("5" to "5 GHz — fastest, lowest ping", "2" to "2.4 GHz — longer range", "auto" to "Auto")
+            val bandGroup = RadioGroup(this@MainActivity)
+            bands.forEachIndexed { i, (key, label) ->
+                bandGroup.addView(RadioButton(this@MainActivity).apply {
+                    id = 100 + i
+                    text = label
+                    setTextColor(Ui.TEXT)
+                    isChecked = TetherService.band(this@MainActivity) == key
+                })
+            }
+            body.addView(bandGroup)
+            body.addView(button("Save", Ui.BLUE) {
                 val name = nameEdit.text.toString().trim()
                 val pass = passEdit.text.toString()
                 when {
-                    name.isEmpty() || name.length > 22 ->
-                        toast("Name must be 1–22 characters")
-                    !name.all { it.isLetterOrDigit() || it in " -_." } ->
-                        toast("Name: letters, numbers, spaces, - _ . only")
-                    pass.length !in 8..63 || !pass.all { it.code in 32..126 } ->
-                        toast("Password must be 8–63 normal characters")
+                    name.isEmpty() || name.length > 22 -> toast("Name must be 1–22 characters")
+                    !name.all { it.isLetterOrDigit() || it in " -_." } -> toast("Name: letters, numbers, spaces, - _ . only")
+                    pass.length !in 8..63 || !pass.all { it.code in 32..126 } -> toast("Password must be 8–63 normal characters")
                     else -> {
                         val band = bands.getOrNull(bandGroup.checkedRadioButtonId - 100)?.first ?: "5"
                         prefs.edit().putString("name", name).putString("pass", pass).putString("band", band).apply()
@@ -137,27 +245,121 @@ class MainActivity : Activity() {
                         } else toast("Saved")
                     }
                 }
-            }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-
-        battery = Button(this).apply {
-            text = "Stop Android from killing SmukNet (battery)"
-            setOnClickListener { askBattery() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         }
-        col.addView(battery, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
-        col.addView(text(14f).apply {
-            alpha = 0.7f
-            text = "\nOn the laptop: open Wi-Fi AP Picker and press “Connect phone”. " +
-                "It finds the phone (any name), asks for the password above once, and sets everything up. " +
-                "If you change the password, the laptop will ask for the new one.\n\n" +
-                "Other devices: join the Wi-Fi above and set a SOCKS5 proxy to " +
-                "192.168.49.1:${TetherService.SOCKS_PORT}."
+        col.addView(text(12f, Ui.DIM).apply {
+            text = "Other devices: join the Wi-Fi above and use SOCKS5 proxy 192.168.49.1:${TetherService.SOCKS_PORT}."
+            setPadding(dp(4), dp(16), dp(4), 0)
         })
 
-        setContentView(ScrollView(this).apply { addView(col) })
+        buildCover(root)
+        setContentView(root)
+
+        // Android 15 draws behind the status/navigation bars: pad the content instead
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val top: Int
+            val bottom: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars())
+                top = b.top
+                bottom = b.bottom
+            } else {
+                @Suppress("DEPRECATION")
+                top = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                bottom = insets.systemWindowInsetBottom
+            }
+            col.setPadding(dp(18), top + dp(12), dp(18), bottom + dp(24))
+            insets
+        }
     }
 
+    // ------------------------------------------------------------ black screen
+    private fun buildCover(root: FrameLayout) {
+        cover = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true // a tap lights up the unlock slider, nothing behind it gets touched
+            setOnClickListener { showSleepControls() }
+            visibility = View.GONE
+        }
+        coverControls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        coverStatus = text(15f, Ui.TEXT, true).apply { gravity = Gravity.CENTER }
+        coverControls.addView(coverStatus)
+        coverControls.addView(text(14f, Ui.DIM).apply {
+            text = "SmukNet keeps sharing. Tap the screen to show this again."
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(6), dp(24), dp(14))
+        })
+        slider = UnlockSlider(this, "Slide to unlock", touched = { showSleepControls() }, unlocked = { stopSleep() })
+        coverControls.addView(slider, LinearLayout.LayoutParams(dp(300), dp(56)))
+        cover.addView(coverControls, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(48)
+        })
+        root.addView(cover, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun startSleep() {
+        if (sleeping) return
+        sleeping = true
+        slider.reset()
+        cover.visibility = View.VISIBLE
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+        showSleepControls()
+    }
+
+    /** The hint and the slider light up for a few seconds, then it all goes dark again. */
+    private fun showSleepControls() {
+        if (!sleeping) return
+        coverControls.animate().cancel()
+        coverControls.alpha = 1f
+        coverControls.visibility = View.VISIBLE
+        setBrightness(0.35f) // readable in the dark
+        ui.removeCallbacks(sleepFade)
+        ui.postDelayed(sleepFade, 5000)
+    }
+
+    private val sleepFade = Runnable {
+        coverControls.animate().alpha(0f).setDuration(800).withEndAction {
+            if (sleeping) {
+                coverControls.visibility = View.INVISIBLE // hidden: a tap just shows it again
+                setBrightness(0.01f)
+            }
+        }.start()
+    }
+
+    private fun stopSleep() {
+        if (!sleeping) return
+        sleeping = false
+        ui.removeCallbacks(sleepFade)
+        cover.visibility = View.GONE
+        setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
+        refresh(false)
+    }
+
+    private fun setBrightness(b: Float) {
+        val a = window.attributes
+        a.screenBrightness = b
+        window.attributes = a
+    }
+
+    @Deprecated("Back on the black screen shows the slider instead of leaving")
+    override fun onBackPressed() {
+        if (sleeping) showSleepControls()
+        else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    // ------------------------------------------------------------ live state
     override fun onResume() {
         super.onResume()
         refresh()
@@ -165,8 +367,10 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        ui.removeCallbacksAndMessages(null)
+        ui.removeCallbacks(tick)
     }
+
+    private val tick = Runnable { refresh() }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
@@ -175,51 +379,95 @@ class MainActivity : Activity() {
         ui.postDelayed({ start() }, 2500)
     }
 
+    private fun bytes(b: Long) = when {
+        b < 1_048_576 -> "%.0f KB".format(b / 1024.0)
+        b < 1_073_741_824 -> "%.1f MB".format(b / 1_048_576.0)
+        else -> "%.2f GB".format(b / 1_073_741_824.0)
+    }
+
     private fun refresh(loop: Boolean = true) {
         val on = TetherService.running
         val st = TetherService.state
-        status.text = when {
-            on && st == "On" -> "● Sharing"
-            on -> "● $st"
-            st.startsWith("Error") -> st
+        val sharing = on && st == "On"
+        val err = !on && st.startsWith("Error")
+
+        power.state = when {
+            sharing -> 2
+            on -> 1
+            err -> 3
+            else -> 0
+        }
+        power.label = when {
+            sharing -> "ON"
+            on -> "…"
+            else -> "START"
+        }
+        power.sub = when {
+            sharing -> "tap to stop"
+            on -> "starting"
+            else -> "tap to share"
+        }
+        statusLine.text = when {
+            sharing -> "Sharing · ${TetherService.clients} device${if (TetherService.clients == 1) "" else "s"} connected"
+            on -> st
+            err -> st.removePrefix("Error: ")
             else -> "Off"
         }
-        status.setTextColor(
-            when {
-                on && st == "On" -> Color.rgb(46, 158, 79)
-                st.startsWith("Error") -> Color.rgb(208, 64, 64)
-                on -> Color.rgb(208, 138, 0)
-                else -> normalColor
-            }
-        )
-        val ssid = if (on && st == "On") TetherService.ssid else TetherService.networkName(this)
-        val pw = if (on && st == "On") TetherService.pass else TetherService.passphrase(this)
-        info.text = "Wi-Fi:     $ssid\nPassword:  ${if (showPass) pw else "•".repeat(pw.length) + "  (tap to show)"}"
+        statusLine.setTextColor(if (err) Ui.RED else Ui.DIM)
 
+        val nt = TetherService.netType
+        netChip.visibility = if (sharing && nt.isNotEmpty()) View.VISIBLE else View.GONE
+        netChip.text = nt
+
+        val ssid = if (sharing) TetherService.ssid else TetherService.networkName(this)
+        val pw = if (sharing) TetherService.pass else TetherService.passphrase(this)
+        wifiName.text = "Wi-Fi     $ssid"
+        wifiPass.text = "Password  " + if (showPass) pw else "•".repeat(pw.length) + "   tap to show"
+
+        // live numbers
+        liveCard.visibility = if (sharing) View.VISIBLE else View.GONE
         val s = TetherService.stats
-        val mb = { b: Long -> "%.1f MB".format(b / 1_048_576.0) }
-        statsView.text = if (on && st == "On") buildString {
-            append("Devices connected: ${TetherService.clients}\n")
-            append("Downloaded: ${mb(s.down.get())}   Uploaded: ${mb(s.up.get())}\n")
-            append("Open connections: ${s.conns.get()}\n")
-            append(if (TetherService.pingMs >= 0) "Ping: ${TetherService.pingMs} ms" else "Ping: idle")
-            if (!TetherService.onCellular) append("\n⚠ No mobile data network — using whatever the phone has")
-        } else ""
-
-        // Android only keeps Wi-Fi in low-latency mode while the app is on screen,
-        // so keep the screen awake while sharing (leave SmukNet open when gaming)
-        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        toggle.text = if (on) "Stop" else "Start sharing"
-        toggle.background = GradientDrawable().apply {
-            cornerRadius = dp(16).toFloat()
-            setColor(if (on) Color.rgb(208, 64, 64) else Color.rgb(46, 120, 220))
+        val now = System.currentTimeMillis()
+        val down = s.down.get()
+        val up = s.up.get()
+        var speed = ""
+        if (lastT > 0 && now > lastT) {
+            val dt = (now - lastT) / 1000.0
+            speed = "↓ ${bytes(((down - lastDown) / dt).toLong())}/s   ↑ ${bytes(((up - lastUp) / dt).toLong())}/s\n"
         }
+        lastDown = down
+        lastUp = up
+        lastT = now
+        if (sharing) {
+            val p = TetherService.pingMs
+            pingBig.text = if (p >= 0) "$p ms" else "—"
+            pingBig.setTextColor(if (p >= 0) Ui.pingColor(p) else Ui.DIM)
+            val j = TetherService.jitterMs
+            pingSub.text = if (p >= 0) "jitter ${if (j >= 0) "$j ms" else "—"} · loss ${TetherService.lossPct}%" else "idle"
+            graph.set(TetherService.pingHistory())
+            liveStats.text = speed + "Used ${bytes(down + up)} · ${s.conns.get()} connections" +
+                (if (!TetherService.onCellular) "\n⚠ No mobile data — using whatever the phone has" else "")
+        }
+        coverStatus.text = if (sharing) {
+            "Sharing" + (if (TetherService.pingMs >= 0) " · ${TetherService.pingMs} ms" else "")
+        } else st
+
         val pm = getSystemService(PowerManager::class.java)
-        battery.visibility = if (pm.isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE
-        if (loop) ui.postDelayed({ refresh() }, 1000)
+        batteryCard.visibility = if (pm.isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE
+
+        // screen: on while sharing (Android only keeps Wi-Fi low-latency while the app is on screen)
+        val keepOn = sleeping || (on && TetherService.prefs(this).getBoolean("keepon", true))
+        if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (sleeping && !on) stopSleep() // sharing stopped: show what happened
+
+        if (loop) {
+            ui.removeCallbacks(tick)
+            ui.postDelayed(tick, 1000)
+        }
     }
 
+    // ------------------------------------------------------------ actions
     private fun onToggle() {
         if (TetherService.running) {
             startService(Intent(this, TetherService::class.java).setAction(TetherService.ACTION_STOP))
@@ -240,31 +488,47 @@ class MainActivity : Activity() {
         start()
     }
 
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(code, perms, results)
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val wifiPerm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
         else Manifest.permission.ACCESS_FINE_LOCATION
         if (checkSelfPermission(wifiPerm) == PackageManager.PERMISSION_GRANTED) start()
-        else Toast.makeText(this, "SmukNet needs the Nearby devices permission for Wi-Fi Direct", Toast.LENGTH_LONG).show()
+        else toast("SmukNet needs the Nearby devices permission for Wi-Fi Direct")
     }
 
     private fun start() {
         val wm = applicationContext.getSystemService(WifiManager::class.java)
         if (!wm.isWifiEnabled) {
-            Toast.makeText(this, "Turn Wi-Fi on first (it doesn't need to be connected to anything)", Toast.LENGTH_LONG).show()
+            toast("Turn Wi-Fi on first (it doesn't need to be connected to anything)")
             startActivity(Intent(Settings.Panel.ACTION_WIFI))
             return
         }
         startForegroundService(Intent(this, TetherService::class.java))
+        refresh(false)
     }
 
     private fun askBattery() {
         try {
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
-            )
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         } catch (_: Exception) {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
+    }
+
+    /** Hidden "Phone info" menu first (has Preferred network type), normal settings otherwise. */
+    private fun openNetworkSettings() {
+        val tries = listOf(
+            Intent().setClassName("com.android.phone", "com.android.phone.settings.RadioInfo"),
+            Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+        )
+        for (i in tries) {
+            try {
+                startActivity(i)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        toast("Couldn't open network settings")
     }
 }
