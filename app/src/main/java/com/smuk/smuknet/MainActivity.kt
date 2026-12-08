@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -205,6 +206,10 @@ class MainActivity : Activity() {
             if (!TetherService.onCellular) append("\n⚠ No mobile data network — using whatever the phone has")
         } else ""
 
+        // Android only keeps Wi-Fi in low-latency mode while the app is on screen,
+        // so keep the screen awake while sharing (leave SmukNet open when gaming)
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         toggle.text = if (on) "Stop" else "Start sharing"
         toggle.background = GradientDrawable().apply {
             cornerRadius = dp(16).toFloat()
