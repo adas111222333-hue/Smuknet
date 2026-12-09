@@ -16,10 +16,12 @@ Traffic leaves from the app's own connections on mobile data, the same way PdaNe
 - Settings: Wi-Fi name, password, band
 
 ## Another Android phone
-Install SmukNet on it too → **Get internet from another phone** → type the password shown
-on the sharing phone → tap the button. Android asks once to connect to the other phone and
+Install SmukNet on it too → **Get internet from another phone** → tap the phone in the
+list of nearby SmukNet phones → type its password (saved per phone). Android asks once to connect to the other phone and
 once to allow SmukNet's VPN. Everything on that phone (games and UDP included) then goes
-through the sharing phone. Uses hev-socks5-tunnel (MIT, `app/libs/`).
+through the sharing phone. If the link drops you get a notification and it reconnects by
+itself (the VPN stays up meanwhile, so apps don't leak onto the phone's own data).
+Uses hev-socks5-tunnel (MIT, `app/libs/`).
 
 ## Laptop (CachyOS / KDE)
 Wi-Fi AP Picker → **Connect phone**. It joins SmukNet, then starts a virtual
