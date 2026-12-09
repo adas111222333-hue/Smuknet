@@ -218,6 +218,10 @@ class ClientVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
+            // Tell Android this VPN runs over the host's Wi-Fi. Without it the VPN looks like it has
+            // no Wi-Fi/mobile network under it, and apps that check "am I on Wi-Fi or mobile data?"
+            // (YouTube, Play Store…) say "offline" even though everything works.
+            wifiNet?.let { b.setUnderlyingNetworks(arrayOf(it)) }
             try {
                 b.addDisallowedApplication(packageName) // the tunnel's own traffic must not loop into itself
             } catch (_: Exception) {
@@ -258,6 +262,8 @@ class ClientVpnService : VpnService() {
             }
             tunnelUp = true
         }
+        // after a reconnect the host's Wi-Fi is a new network object: point the VPN at it
+        wifiNet?.let { try { setUnderlyingNetworks(arrayOf(it)) } catch (_: Exception) {} }
         val wasReconnect = everConnected
         everConnected = true
         attempt = 0

@@ -11,8 +11,8 @@ android {
         applicationId = "com.smuk.smuknet"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.0"
+        versionCode = 7
+        versionName = "2.1"
     }
 
     // Same key for local builds and GitHub builds, so updates install over each other.
