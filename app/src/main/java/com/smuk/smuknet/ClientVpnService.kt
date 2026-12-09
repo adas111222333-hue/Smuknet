@@ -57,6 +57,8 @@ class ClientVpnService : VpnService() {
         @Volatile var lossPct = 0
         @Volatile var drops = 0
         @Volatile var connectedSince = 0L
+        /** Connect screen is open — ping through the host is only measured then. */
+        @Volatile var uiVisible = false
         @Volatile private var tunnelUp = false
         private val history = ArrayDeque<Int>()
 
@@ -125,6 +127,8 @@ class ClientVpnService : VpnService() {
             clearPings()
             nm().cancel(ALERT_ID)
             requestWifi()
+            SmukWidget.updateAll(this)
+            Tiles.refresh(this)
         }
         return START_NOT_STICKY
     }
@@ -261,6 +265,8 @@ class ClientVpnService : VpnService() {
         if (connectedSince == 0L || !wasReconnect) connectedSince = System.currentTimeMillis()
         if (wasReconnect) alert("Back online", "Reconnected to ${shortName(ssid)}", autoDismiss = true)
         updateStatus()
+        SmukWidget.updateAll(this)
+        Tiles.refresh(this)
         val myGen = gen
         thread(name = "client-health", isDaemon = true) { healthLoop(myGen) }
         thread(name = "client-ping", isDaemon = true) { pingLoop(myGen) }
@@ -287,7 +293,10 @@ class ClientVpnService : VpnService() {
         }
     }
 
-    /** Ping through the host to the internet (tiny DNS query to the host phone, which asks 1.1.1.1). */
+    /**
+     * Ping through the host to the internet (tiny DNS query to the host phone, which asks 1.1.1.1).
+     * Only while the Connect screen is open — it's just for showing.
+     */
     private fun pingLoop(myGen: Int) {
         val q = byteArrayOf(0x56, 0x78, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1)
         val host = InetAddress.getByName(HOST)
@@ -297,6 +306,10 @@ class ClientVpnService : VpnService() {
             DatagramSocket().use { s ->
                 s.soTimeout = 1500
                 while (!stopping && gen == myGen) {
+                    if (!uiVisible) {
+                        Thread.sleep(1000)
+                        continue
+                    }
                     try {
                         val t = System.nanoTime()
                         s.send(DatagramPacket(q, q.size, host, TetherService.DNS_PORT))
@@ -342,6 +355,8 @@ class ClientVpnService : VpnService() {
         }
         state = "Reconnecting to ${shortName(ssid)}…"
         updateStatus()
+        SmukWidget.updateAll(this)
+        Tiles.refresh(this)
         main.postDelayed({ requestWifi() }, min(1000L * attempt, 10_000L))
     }
 
@@ -363,6 +378,8 @@ class ClientVpnService : VpnService() {
         main.removeCallbacksAndMessages(null)
         if (error == null) nm().cancel(ALERT_ID)
         stopForeground(STOP_FOREGROUND_REMOVE)
+        SmukWidget.updateAll(this)
+        Tiles.refresh(this)
         stopSelf()
     }
 

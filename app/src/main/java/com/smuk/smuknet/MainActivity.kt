@@ -29,6 +29,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -53,6 +54,15 @@ class MainActivity : Activity() {
     private lateinit var liveStats: TextView
     private lateinit var batteryCard: LinearLayout
     private lateinit var wifiCard: LinearLayout
+    private lateinit var devicesCard: LinearLayout
+    private lateinit var devicesHead: TextView
+    private lateinit var devicesBox: LinearLayout
+    private val deviceRows = HashMap<String, Triple<TextView, TextView, Button>>()
+    private var deviceKey = ""
+    private lateinit var usageToday: TextView
+    private lateinit var usageMonth: TextView
+    private lateinit var usageMeter: MeterView
+    private lateinit var usageBars: BarsView
 
     // the phone's own Wi-Fi connection (not SmukNet's Wi-Fi Direct network)
     private val wifiNets = mutableSetOf<Network>()
@@ -168,7 +178,7 @@ class MainActivity : Activity() {
         }
 
         // connect
-        card("Connect from the laptop").apply {
+        card("Connect").apply {
             wifiName = text(17f, Ui.TEXT).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
             wifiPass = text(17f, Ui.TEXT).apply {
                 typeface = Typeface.MONOSPACE
@@ -178,9 +188,11 @@ class MainActivity : Activity() {
             addView(wifiName)
             addView(wifiPass)
             addView(text(13f, Ui.DIM).apply {
-                text = "Wi-Fi AP Picker → Connect phone. It finds the phone and asks for this password once."
+                text = "Laptop: Wi-Fi AP Picker → Connect SmukNet. Another phone: SmukNet → Get internet → scan the QR code."
                 setPadding(0, dp(8), 0, 0)
             })
+            addView(button("Show QR code", 0xFF1F2937.toInt()) { showQr() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
 
         // live
@@ -195,6 +207,33 @@ class MainActivity : Activity() {
             addView(graph, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
             liveStats = text(14f, Ui.DIM).apply { setPadding(0, dp(10), 0, 0) }
             addView(liveStats)
+        }
+
+        // devices using the connection
+        devicesCard = card("Devices").apply {
+            devicesHead = text(13f, Ui.DIM).apply { setPadding(0, 0, 0, dp(4)) }
+            addView(devicesHead)
+            devicesBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            addView(devicesBox)
+            addView(text(12f, Ui.DIM).apply {
+                text = "Long-press a device to name it. Kick = no internet for it until you unblock it."
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+
+        // data usage
+        card("Data shared").apply {
+            val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.BOTTOM }
+            usageToday = text(30f, Ui.TEXT, true)
+            row.addView(usageToday)
+            row.addView(text(14f, Ui.DIM).apply { text = "today"; setPadding(dp(10), 0, 0, dp(6)) })
+            addView(row)
+            usageMonth = text(14f, Ui.DIM).apply { setPadding(0, dp(4), 0, dp(6)) }
+            addView(usageMonth)
+            usageMeter = MeterView(this@MainActivity)
+            addView(usageMeter, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            usageBars = BarsView(this@MainActivity)
+            addView(usageBars)
         }
 
         // game boost
@@ -271,6 +310,26 @@ class MainActivity : Activity() {
                     }
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
+            // these save right away
+            body.addView(text(12f, Ui.DIM, true).apply {
+                text = "AUTO-STOP & ALERTS"
+                letterSpacing = 0.08f
+                setPadding(0, dp(22), 0, dp(2))
+            })
+            choiceRow(body, "Stop when no devices for", "idle_stop_min", 0,
+                listOf(0 to "Never", 5 to "5 min", 10 to "10 min", 30 to "30 min", 60 to "1 hour"))
+            choiceRow(body, "Stop at low battery", "battery_stop", 0,
+                listOf(0 to "Never", 10 to "10%", 15 to "15%", 20 to "20%", 30 to "30%"))
+            body.addView(switch("Notify when devices connect / disconnect", "device_alerts", true))
+            body.addView(text(12f, Ui.DIM, true).apply {
+                text = "DATA LIMIT"
+                letterSpacing = 0.08f
+                setPadding(0, dp(18), 0, dp(2))
+            })
+            limitRow(body)
+            choiceRow(body, "Month starts on day", "cycle_day", 1, (1..28).map { it to "$it" })
+            body.addView(switch("Stop sharing when the limit is reached", "limit_stop", false))
         }
 
         // the other side: this phone gets internet from another phone running SmukNet
@@ -309,6 +368,173 @@ class MainActivity : Activity() {
             col.setPadding(dp(18), top + dp(12), dp(18), bottom + dp(24))
             insets
         }
+    }
+
+    // ------------------------------------------------------------ settings rows
+    private fun choiceRow(parent: LinearLayout, label: String, key: String, def: Int, options: List<Pair<Int, String>>) {
+        val p = TetherService.prefs(this)
+        val tv = text(15f, Ui.TEXT).apply { setPadding(0, dp(10), 0, dp(10)) }
+        fun show() {
+            val v = p.getInt(key, def)
+            tv.text = "$label:  ${options.firstOrNull { it.first == v }?.second ?: v}  ›"
+        }
+        show()
+        tv.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle(label)
+                .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == p.getInt(key, def) }) { d, i ->
+                    p.edit().putInt(key, options[i].first).apply()
+                    show()
+                    d.dismiss()
+                    refresh(false)
+                }
+                .show()
+        }
+        parent.addView(tv)
+    }
+
+    private fun limitRow(parent: LinearLayout) {
+        val p = TetherService.prefs(this)
+        val tv = text(15f, Ui.TEXT).apply { setPadding(0, dp(10), 0, dp(10)) }
+        fun show() {
+            val gb = p.getFloat("limit_gb", 0f)
+            tv.text = "Monthly limit:  ${if (gb <= 0f) "None" else "%.1f GB".format(gb).replace(".0 ", " ")}  ›"
+        }
+        show()
+        tv.setOnClickListener {
+            val e = edit(p.getFloat("limit_gb", 0f).let { if (it <= 0f) "" else it.toString().removeSuffix(".0") }).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                hint = "GB, empty = no limit"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Monthly data limit (GB)")
+                .setMessage("Warns at 80% and 100%. Counts only what SmukNet shares.")
+                .setView(LinearLayout(this).apply { setPadding(dp(20), dp(4), dp(20), 0); addView(e, LinearLayout.LayoutParams(-1, -2)) })
+                .setPositiveButton("Save") { _, _ ->
+                    p.edit().putFloat("limit_gb", e.text.toString().toFloatOrNull()?.coerceAtLeast(0f) ?: 0f)
+                        .remove("warned80").remove("warned100").apply()
+                    show()
+                    refresh(false)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        parent.addView(tv)
+    }
+
+    // ------------------------------------------------------------ QR code
+    private fun showQr() {
+        val ssid = if (TetherService.running && TetherService.ssid.isNotEmpty()) TetherService.ssid else TetherService.networkName(this)
+        val pw = if (TetherService.running && TetherService.pass.isNotEmpty()) TetherService.pass else TetherService.passphrase(this)
+        val img = ImageView(this).apply {
+            setImageBitmap(Qr.bitmap(Qr.wifiText(ssid, pw), dp(260)))
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(12), dp(20), 0)
+            addView(img, LinearLayout.LayoutParams(dp(284), dp(284)))
+            addView(text(13f, Ui.DIM).apply {
+                text = "On the other phone: SmukNet → Get internet from another phone → Scan QR code"
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, 0)
+            })
+        }
+        AlertDialog.Builder(this).setTitle(ClientVpnService.shortName(ssid)).setView(box).setPositiveButton("Done", null).show()
+    }
+
+    // ------------------------------------------------------------ devices + usage
+    private fun deviceLabel(ip: String) = TetherService.prefs(this).getString("label_$ip", null)
+        ?: if (ip == "127.0.0.1") "USB (adb)" else "Device .${ip.substringAfterLast('.')}"
+
+    private fun refreshDevices(sharing: Boolean) {
+        devicesCard.visibility = if (sharing) View.VISIBLE else View.GONE
+        if (!sharing) return
+        val reg = TetherService.devices
+        val list = reg.map.values.sortedByDescending { it.bytes.get() }
+        val names = TetherService.wifiDevices.map { it.first }.filter { it.isNotBlank() }
+        devicesHead.text = "On SmukNet Wi-Fi: ${TetherService.clients}" + (if (names.isNotEmpty()) " (${names.joinToString()})" else "")
+        val key = list.joinToString("|") { it.ip + (it.ip in reg.blocked) }
+        if (key != deviceKey) {
+            deviceKey = key
+            devicesBox.removeAllViews()
+            deviceRows.clear()
+            for (ci in list) {
+                val row = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(8), 0, dp(8))
+                    setOnLongClickListener { renameDevice(ci.ip); true }
+                }
+                val col2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val name = text(16f, Ui.TEXT, true)
+                val sub = text(12f, Ui.DIM)
+                col2.addView(name)
+                col2.addView(sub)
+                row.addView(col2, LinearLayout.LayoutParams(0, -2, 1f))
+                val blocked = ci.ip in reg.blocked
+                val b = button(if (blocked) "Unblock" else "Kick", if (blocked) 0xFF1F2937.toInt() else Ui.RED) {
+                    if (ci.ip in reg.blocked) {
+                        reg.unblock(ci.ip)
+                        deviceKey = ""
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("Kick ${deviceLabel(ci.ip)}?")
+                            .setMessage("It loses internet through SmukNet until you unblock it or sharing restarts.")
+                            .setPositiveButton("Kick") { _, _ -> reg.kick(ci.ip); deviceKey = ""; refresh(false) }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    refresh(false)
+                }.apply { minHeight = dp(36); textSize = 13f; setPadding(dp(14), 0, dp(14), 0) }
+                row.addView(b)
+                devicesBox.addView(row)
+                deviceRows[ci.ip] = Triple(name, sub, b)
+            }
+            if (list.isEmpty()) devicesBox.addView(text(14f, Ui.DIM).apply { text = "Nobody's used it yet." })
+        }
+        val now = System.currentTimeMillis()
+        for (ci in list) {
+            val (name, sub, _) = deviceRows[ci.ip] ?: continue
+            name.text = deviceLabel(ci.ip)
+            val activity = when {
+                ci.ip in reg.blocked -> "blocked"
+                ci.conns.get() > 0 -> "active"
+                else -> "idle ${((now - ci.lastSeen) / 60_000).coerceAtLeast(0)} min"
+            }
+            sub.text = "${ci.ip} · ${Usage.fmt(ci.bytes.get())} · $activity"
+        }
+    }
+
+    private fun renameDevice(ip: String) {
+        val e = edit(TetherService.prefs(this).getString("label_$ip", "") ?: "").apply { hint = "e.g. Laptop, Tablet" }
+        AlertDialog.Builder(this)
+            .setTitle("Name for $ip")
+            .setView(LinearLayout(this).apply { setPadding(dp(20), dp(4), dp(20), 0); addView(e, LinearLayout.LayoutParams(-1, -2)) })
+            .setPositiveButton("Save") { _, _ ->
+                val v = e.text.toString().trim()
+                TetherService.prefs(this).edit().apply { if (v.isEmpty()) remove("label_$ip") else putString("label_$ip", v) }.apply()
+                refresh(false)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun refreshUsage() {
+        val live = if (TetherService.running) TetherService.unflushed() else 0L
+        usageToday.text = Usage.fmt(Usage.today(this) + live)
+        val month = Usage.cycleTotal(this) + live
+        val limit = Usage.limitBytes(this)
+        val since = Usage.cycleStart(this)
+        val sinceTxt = "${since.month.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault())} ${since.dayOfMonth}"
+        usageMonth.text = if (limit > 0) "This month (since $sinceTxt): ${Usage.fmt(month)} of ${Usage.fmt(limit)}"
+        else "This month (since $sinceTxt): ${Usage.fmt(month)} · no limit set"
+        usageMeter.visibility = if (limit > 0) View.VISIBLE else View.GONE
+        if (limit > 0) usageMeter.fraction = month.toFloat() / limit
+        val days = Usage.lastDays(this).toMutableList()
+        if (days.isNotEmpty() && live > 0) days[days.size - 1] = days.last().first to days.last().second + live
+        usageBars.set(days)
     }
 
     // ------------------------------------------------------------ black screen
@@ -399,6 +625,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        TetherService.uiVisible = true
         watchWifi()
         refresh()
         // give the Wi-Fi callback a moment to report, then follow up on what the user went to do
@@ -408,6 +635,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         resumed = false
+        TetherService.uiVisible = false
         ui.removeCallbacks(tick)
         wifiCb?.let { try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Exception) {} }
         wifiCb = null
@@ -559,6 +787,8 @@ class MainActivity : Activity() {
         } else st
 
         wifiCard.visibility = if (on && wifiConnected) View.VISIBLE else View.GONE
+        refreshDevices(sharing)
+        refreshUsage()
 
         val pm = getSystemService(PowerManager::class.java)
         batteryCard.visibility = if (pm.isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE

@@ -244,3 +244,64 @@ class UnlockSlider(c: Context, text: String, private val touched: () -> Unit, pr
         label.alpha = 1f
     }
 }
+
+/** Tiny bar chart: data shared per day for the last 7 days. */
+class BarsView(c: Context) : View(c) {
+    private var data: List<Pair<String, Long>> = emptyList()
+    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.BLUE }
+    private val today = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.GREEN }
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Ui.DIM
+        textSize = Ui.dp(c, 11f).toFloat()
+        textAlign = Paint.Align.CENTER
+    }
+    private val r = RectF()
+
+    fun set(d: List<Pair<String, Long>>) {
+        data = d
+        invalidate()
+    }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), Ui.dp(context, 84f))
+
+    override fun onDraw(cv: Canvas) {
+        if (data.isEmpty()) return
+        val label = txt.textSize + Ui.dp(context, 4f)
+        val h = height - label
+        val slot = width.toFloat() / data.size
+        val bw = slot * 0.55f
+        val top = max(1L, data.maxOf { it.second })
+        val rad = Ui.dp(context, 4f).toFloat()
+        data.forEachIndexed { i, (day, bytes) ->
+            val cx = slot * i + slot / 2
+            val bh = max(Ui.dp(context, 2f).toFloat(), h * bytes / top.toFloat())
+            r.set(cx - bw / 2, h - bh, cx + bw / 2, h)
+            cv.drawRoundRect(r, rad, rad, if (i == data.size - 1) today else bar)
+            cv.drawText(day, cx, height.toFloat() - 2f, txt)
+        }
+    }
+}
+
+/** Thin progress bar (data used vs. monthly limit). */
+class MeterView(c: Context) : View(c) {
+    var fraction = 0f
+        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.STROKE }
+    private val fg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = RectF()
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), Ui.dp(context, 8f))
+
+    override fun onDraw(cv: Canvas) {
+        val rad = height / 2f
+        r.set(0f, 0f, width.toFloat(), height.toFloat())
+        cv.drawRoundRect(r, rad, rad, bg)
+        fg.color = when {
+            fraction >= 1f -> Ui.RED
+            fraction >= 0.8f -> Ui.AMBER
+            else -> Ui.GREEN
+        }
+        r.set(0f, 0f, width * fraction, height.toFloat())
+        if (fraction > 0f) cv.drawRoundRect(r, rad, rad, fg)
+    }
+}

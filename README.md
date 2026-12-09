@@ -14,6 +14,12 @@ Traffic leaves from the app's own connections on mobile data, the same way PdaNe
   tap to show "slide to unlock"
 - Game boost: low-latency mode, game packets on Wi-Fi's priority queue, urgent-priority UDP relay
 - Settings: Wi-Fi name, password, band
+- QR code pairing (standard Wi-Fi QR — any phone camera can read it too)
+- Data usage per day / month with a monthly limit (warns at 80% and 100%, can auto-stop)
+- Devices list with data per device, names, and Kick / Unblock
+- Alerts when devices connect/disconnect; auto-stop when idle or at low battery
+- Quick Settings tiles ("Share data", "Get internet") and a home screen widget
+- Ping is only measured while the app is open (low-latency mode is a separate gaming switch)
 
 ## Another Android phone
 Install SmukNet on it too → **Get internet from another phone** → tap the phone in the

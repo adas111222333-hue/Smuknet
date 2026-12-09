@@ -37,11 +37,42 @@ class Stats {
  * Every outgoing socket is bound to the phone's mobile-data network, so the
  * traffic leaves from this app like normal phone traffic.
  */
+/** One device using the connection (by its IP on the SmukNet Wi-Fi). */
+class ClientInfo(val ip: String) {
+    val bytes = AtomicLong()
+    val conns = AtomicInteger()
+    @Volatile var lastSeen = System.currentTimeMillis()
+    val sockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+}
+
+/** Devices seen this session + the ones that were kicked (they get no internet until unblocked). */
+class Clients {
+    val map = ConcurrentHashMap<String, ClientInfo>()
+    val blocked: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun of(ip: String): ClientInfo = map.computeIfAbsent(ip) { ClientInfo(it) }
+
+    fun kick(ip: String) {
+        blocked += ip
+        map[ip]?.sockets?.forEach { try { it.close() } catch (_: Exception) {} }
+    }
+
+    fun unblock(ip: String) {
+        blocked -= ip
+    }
+
+    fun clear() {
+        map.clear()
+        blocked.clear()
+    }
+}
+
 class Socks5Server(
     private val bindAddr: InetAddress,
     private val port: Int,
     private val net: () -> Network?,
     private val stats: Stats,
+    private val clients: Clients,
 ) {
     private var server: ServerSocket? = null
     @Volatile private var running = false
@@ -60,7 +91,12 @@ class Socks5Server(
                 } catch (e: IOException) {
                     break
                 }
-                thread(isDaemon = true) { handle(c) }
+                val ip = c.inetAddress?.hostAddress ?: ""
+                if (ip in clients.blocked) { // kicked device: no internet
+                    try { c.close() } catch (_: IOException) {}
+                    continue
+                }
+                thread(isDaemon = true) { handle(c, clients.of(ip)) }
             }
         }
     }
@@ -101,8 +137,11 @@ class Socks5Server(
         out.flush()
     }
 
-    private fun handle(c: Socket) {
+    private fun handle(c: Socket, ci: ClientInfo) {
         stats.conns.incrementAndGet()
+        ci.conns.incrementAndGet()
+        ci.sockets += c
+        ci.lastSeen = System.currentTimeMillis()
         try {
             c.tcpNoDelay = true
             c.soTimeout = 30_000
@@ -119,13 +158,15 @@ class Socks5Server(
             val host = readAddr(inp)
             val dport = inp.readUnsignedShort()
             when (cmd) {
-                1 -> connect(c, inp, out, host, dport)
-                3 -> udpAssociate(c, inp, out)
+                1 -> connect(c, inp, out, host, dport, ci)
+                3 -> udpAssociate(c, inp, out, ci)
                 else -> reply(out, 7, null)
             }
         } catch (_: Exception) {
         } finally {
             stats.conns.decrementAndGet()
+            ci.conns.decrementAndGet()
+            ci.sockets -= c
             try {
                 c.close()
             } catch (_: IOException) {
@@ -133,7 +174,7 @@ class Socks5Server(
         }
     }
 
-    private fun pump(i: InputStream, o: OutputStream, counter: AtomicLong): Boolean {
+    private fun pump(i: InputStream, o: OutputStream, counter: AtomicLong, ci: ClientInfo): Boolean {
         val buf = ByteArray(65536)
         return try {
             while (true) {
@@ -141,6 +182,8 @@ class Socks5Server(
                 if (n < 0) break
                 o.write(buf, 0, n)
                 counter.addAndGet(n.toLong())
+                ci.bytes.addAndGet(n.toLong())
+                ci.lastSeen = System.currentTimeMillis()
                 stats.touch()
             }
             true
@@ -149,7 +192,7 @@ class Socks5Server(
         }
     }
 
-    private fun connect(c: Socket, inp: InputStream, out: OutputStream, host: InetAddress, port: Int) {
+    private fun connect(c: Socket, inp: InputStream, out: OutputStream, host: InetAddress, port: Int, ci: ClientInfo) {
         val r = Socket()
         try {
             net()?.bindSocket(r)
@@ -167,14 +210,14 @@ class Socks5Server(
         c.soTimeout = 0
         stats.touch()
         val back = thread(isDaemon = true) {
-            if (pump(r.getInputStream(), out, stats.down)) {
+            if (pump(r.getInputStream(), out, stats.down, ci)) {
                 try { c.shutdownOutput() } catch (_: Exception) {}
             } else {
                 try { c.close() } catch (_: Exception) {}
                 try { r.close() } catch (_: Exception) {}
             }
         }
-        if (pump(inp, r.getOutputStream(), stats.up)) {
+        if (pump(inp, r.getOutputStream(), stats.up, ci)) {
             try { r.shutdownOutput() } catch (_: Exception) {}
         } else {
             try { r.close() } catch (_: Exception) {}
@@ -191,7 +234,7 @@ class Socks5Server(
         }
     }
 
-    private fun udpAssociate(c: Socket, inp: InputStream, out: OutputStream) {
+    private fun udpAssociate(c: Socket, inp: InputStream, out: OutputStream, ci: ClientInfo) {
         val local = c.localAddress
         val relay = DatagramSocket(InetSocketAddress(local, 0))
         // Game packets ride Wi-Fi's "voice" queue (DSCP EF → WMM AC_VO): they skip ahead
@@ -254,6 +297,8 @@ class Socks5Server(
                         continue
                     }
                     stats.up.addAndGet((end - off).toLong())
+                    ci.bytes.addAndGet((end - off).toLong())
+                    ci.lastSeen = System.currentTimeMillis()
                     stats.touch()
                 }
             } catch (_: IOException) {
@@ -282,6 +327,8 @@ class Socks5Server(
                     buf[start + hdr.size + 1] = pkt.port.toByte()
                     relay.send(DatagramPacket(buf, start, hl + n, cl))
                     stats.down.addAndGet(n.toLong())
+                    ci.bytes.addAndGet(n.toLong())
+                    ci.lastSeen = System.currentTimeMillis()
                     stats.touch()
                 }
             } catch (_: IOException) {

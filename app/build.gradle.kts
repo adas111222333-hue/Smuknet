@@ -11,8 +11,8 @@ android {
         applicationId = "com.smuk.smuknet"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "2.0"
     }
 
     // Same key for local builds and GitHub builds, so updates install over each other.
@@ -54,4 +54,7 @@ android {
 dependencies {
     // hev-socks5-tunnel (MIT): the tunnel engine for "Get internet from another phone"
     implementation(files("libs/hev-socks5-tunnel.aar"))
+    // QR pairing: make the code (ZXing) and scan it (Google's scanner, no camera permission needed)
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

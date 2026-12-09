@@ -18,6 +18,7 @@ import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -45,7 +46,11 @@ class TetherService : Service() {
         const val SOCKS_PORT = 1080
         const val DNS_PORT = 5353
         private const val CHANNEL = "smuknet"
+        private const val ALERTS = "smuknet_host_alerts"
         private const val NOTIF_ID = 1
+        private const val DEVICE_ALERT_ID = 11
+        private const val STOP_ALERT_ID = 12
+        private const val LIMIT_ALERT_ID = 13
         const val HISTORY = 120 // 60 s at 0.5 s
 
         @Volatile var running = false
@@ -59,6 +64,15 @@ class TetherService : Service() {
         @Volatile var onCellular = false
         @Volatile var netType = ""
         val stats = Stats()
+        /** Devices using the connection (by IP), with data used and kick/unblock. */
+        val devices = Clients()
+        /** The app's screen is open — only then is ping measured just for showing it. */
+        @Volatile var uiVisible = false
+        /** Wi-Fi devices on SmukNet right now: (name, MAC) */
+        @Volatile var wifiDevices: List<Pair<String, String>> = emptyList()
+        @Volatile private var flushedBytes = 0L
+        /** Shared but not yet saved into today's usage. */
+        fun unflushed() = (stats.down.get() + stats.up.get() - flushedBytes).coerceAtLeast(0)
         private val history = ArrayDeque<Int>()
 
         fun pingHistory(): List<Int> = synchronized(history) { history.toList() }
@@ -111,6 +125,9 @@ class TetherService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     @Volatile private var stopping = false
     private var tries = 0
+    private var ticks = 0
+    private var lastClientAt = 0L
+    private var knownDevices = mapOf<String, String>() // MAC -> name
 
     private val net: () -> Network? = { cellular }
 
@@ -133,6 +150,13 @@ class TetherService : Service() {
     private fun setup() {
         state = "Starting…"
         clearPings()
+        devices.clear()
+        flushedBytes = stats.down.get() + stats.up.get()
+        lastClientAt = System.currentTimeMillis()
+        knownDevices = emptyMap()
+        Usage.prune(this)
+        SmukWidget.updateAll(this)
+        Tiles.refresh(this)
         val cm = getSystemService(ConnectivityManager::class.java).also { this.cm = it }
         p2p = getSystemService(WifiP2pManager::class.java)
 
@@ -263,9 +287,9 @@ class TetherService : Service() {
 
     private fun startServers(go: InetAddress) {
         try {
-            servers += Socks5Server(go, SOCKS_PORT, net, stats).also { it.start() }
+            servers += Socks5Server(go, SOCKS_PORT, net, stats, devices).also { it.start() }
             try { // USB (adb forward) — TCP only
-                servers += Socks5Server(InetAddress.getByName("127.0.0.1"), SOCKS_PORT, net, stats).also { it.start() }
+                servers += Socks5Server(InetAddress.getByName("127.0.0.1"), SOCKS_PORT, net, stats, devices).also { it.start() }
             } catch (_: Exception) {
             }
             // DNS for other devices: 5353 always, 53 too if Android allows it
@@ -282,6 +306,9 @@ class TetherService : Service() {
         main.post {
             if (stopping) return@post
             state = "On"
+            lastClientAt = System.currentTimeMillis()
+            SmukWidget.updateAll(this)
+            Tiles.refresh(this)
             refreshLoop()
         }
         thread(name = "keepalive", isDaemon = true) { keepalive() }
@@ -292,11 +319,108 @@ class TetherService : Service() {
         if (stopping) return
         channel?.let { ch ->
             p2p.requestGroupInfo(ch) { g ->
-                clients = g?.clientList?.size ?: 0
+                if (stopping) return@requestGroupInfo
+                val now = g?.clientList?.associate { it.deviceAddress to (it.deviceName ?: "") } ?: emptyMap()
+                wifiDevices = now.map { (mac, name) -> name to mac }
+                deviceAlerts(now)
+                knownDevices = now
+                clients = now.size
+                if (now.isNotEmpty()) lastClientAt = System.currentTimeMillis()
                 updateNotification()
             }
         }
+        ticks++
+        if (ticks % 5 == 0) { // every ~15 s
+            flushUsage()
+            checkLimit()
+            SmukWidget.updateAll(this)
+        }
+        checkAutoStop()
         main.postDelayed({ refreshLoop() }, 3000)
+    }
+
+    private fun deviceAlerts(now: Map<String, String>) {
+        if (!prefs(this).getBoolean("device_alerts", true)) return
+        val joined = now.keys - knownDevices.keys
+        val left = knownDevices.keys - now.keys
+        if (joined.isEmpty() && left.isEmpty()) return
+        fun label(mac: String, name: String?) = name?.takeIf { it.isNotBlank() } ?: "A device"
+        val title = when {
+            joined.isNotEmpty() -> "${label(joined.first(), now[joined.first()])} connected"
+            else -> "${label(left.first(), knownDevices[left.first()])} disconnected"
+        }
+        alert(DEVICE_ALERT_ID, title, "${now.size} device${if (now.size == 1) "" else "s"} on SmukNet", autoDismiss = true)
+    }
+
+    private fun flushUsage() {
+        val total = stats.down.get() + stats.up.get()
+        val delta = total - flushedBytes
+        if (delta > 0) {
+            Usage.add(this, delta)
+            flushedBytes = total
+        }
+    }
+
+    /** Warn at 80 % and 100 % of the monthly limit (once each per month); optionally stop at 100 %. */
+    private fun checkLimit() {
+        val limit = Usage.limitBytes(this)
+        if (limit <= 0) return
+        val used = Usage.cycleTotal(this)
+        val cycle = Usage.cycleStart(this).toString()
+        val p = prefs(this)
+        if (used >= limit) {
+            if (p.getString("warned100", "") != cycle) {
+                p.edit().putString("warned100", cycle).putString("warned80", cycle).apply()
+                val stop = p.getBoolean("limit_stop", false)
+                alert(LIMIT_ALERT_ID, "Data limit reached", "${Usage.fmt(used)} of ${Usage.fmt(limit)} used this month" +
+                    if (stop) " — sharing stopped" else "", autoDismiss = false)
+                if (stop) stopSelf()
+            } else if (p.getBoolean("limit_stop", false)) stopSelf()
+        } else if (used >= limit * 8 / 10 && p.getString("warned80", "") != cycle) {
+            p.edit().putString("warned80", cycle).apply()
+            alert(LIMIT_ALERT_ID, "80% of your data limit used", "${Usage.fmt(used)} of ${Usage.fmt(limit)} this month", autoDismiss = false)
+        }
+    }
+
+    /** Stop when nobody's used it for a while, or when the battery gets low (not while charging). */
+    private fun checkAutoStop() {
+        val p = prefs(this)
+        val idleMin = p.getInt("idle_stop_min", 0)
+        val now = System.currentTimeMillis()
+        if (stats.conns.get() > 0) lastClientAt = now
+        if (idleMin > 0 && clients == 0 && stats.conns.get() == 0 && now - lastClientAt > idleMin * 60_000L) {
+            alert(STOP_ALERT_ID, "Sharing stopped", "No devices for $idleMin minutes", autoDismiss = false)
+            stopSelf()
+            return
+        }
+        val batteryMin = p.getInt("battery_stop", 0)
+        if (batteryMin > 0) {
+            val bm = getSystemService(BatteryManager::class.java)
+            val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (!bm.isCharging && level in 1..batteryMin) {
+                alert(STOP_ALERT_ID, "Sharing stopped", "Battery at $level%", autoDismiss = false)
+                stopSelf()
+            }
+        }
+    }
+
+    private fun alert(id: Int, title: String, text: String, autoDismiss: Boolean) {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(ALERTS) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(ALERTS, "Sharing alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Devices connecting/disconnecting, data limit, auto-stop"
+                }
+            )
+        }
+        val b = Notification.Builder(this, ALERTS)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(this, 5, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        if (autoDismiss) b.setTimeoutAfter(8000)
+        try { nm.notify(id, b.build()) } catch (_: Exception) {}
     }
 
     /**
@@ -317,7 +441,9 @@ class TetherService : Service() {
         while (!stopping) {
             val active = System.currentTimeMillis() - stats.lastActivity < 30_000
             val lowLat = prefs(this).getBoolean("lowlat", true)
-            if (!active) {
+            // low-latency mode: keep the radio awake while the connection is in use.
+            // Otherwise ping is only measured while SmukNet's screen is open, just to show it.
+            if (!active || (!lowLat && !uiVisible)) {
                 if (wasActive) clearPings()
                 wasActive = false
                 sock?.close()
@@ -343,7 +469,7 @@ class TetherService : Service() {
                 sock = null
                 Thread.sleep(500)
             }
-            Thread.sleep(if (lowLat) 500 else 3000)
+            Thread.sleep(if (lowLat) 500 else 2000)
         }
         sock?.close()
     }
@@ -388,6 +514,7 @@ class TetherService : Service() {
     override fun onDestroy() {
         stopping = true
         running = false
+        flushUsage()
         servers.forEach { it.stop() }
         servers.clear()
         dns.forEach { it.stop() }
@@ -403,9 +530,13 @@ class TetherService : Service() {
         try { wifiLock?.release() } catch (_: Exception) {}
         if (!state.startsWith("Error")) state = "Off"
         clients = 0
+        devices.clear()
+        wifiDevices = emptyList()
         clearPings()
         netType = ""
         main.removeCallbacksAndMessages(null)
+        SmukWidget.updateAll(this)
+        Tiles.refresh(this)
         super.onDestroy()
     }
 }

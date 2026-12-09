@@ -96,6 +96,16 @@ class ConnectActivity : Activity() {
 
         // nearby phones
         listCard = card("Nearby SmukNet phones").apply {
+            addView(TextView(this@ConnectActivity).apply {
+                text = "▣  Scan QR code"
+                textSize = 16f
+                setTextColor(android.graphics.Color.WHITE)
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = Ui.round(Ui.BLUE, dp(14).toFloat())
+                setPadding(0, dp(14), 0, dp(14))
+                setOnClickListener { scanQr() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             listBox = LinearLayout(this@ConnectActivity).apply { orientation = LinearLayout.VERTICAL }
             addView(listBox)
             listHint = text(13f, Ui.DIM).apply { setPadding(0, dp(8), 0, 0) }
@@ -148,6 +158,7 @@ class ConnectActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ClientVpnService.uiVisible = true
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, i: Intent?) = showList()
         }
@@ -163,6 +174,7 @@ class ConnectActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        ClientVpnService.uiVisible = false
         ui.removeCallbacks(tick)
         scanReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
         scanReceiver = null
@@ -329,6 +341,27 @@ class ConnectActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** Scan the QR on the sharing phone: saves its name + password and connects right away. */
+    private fun scanQr() {
+        if (ClientVpnService.running) return
+        if (TetherService.running) {
+            toast("This phone is sharing right now — stop sharing first")
+            return
+        }
+        Qr.scan(this, onWifi = { ssid, pw ->
+            if (pw.length !in 8..63) {
+                toast("That QR code has no usable password")
+            } else {
+                TetherService.prefs(this).edit()
+                    .putString("pw_$ssid", pw).putString("client_pass", pw).putString("client_ssid", ssid).apply()
+                pendingSsid = ssid
+                shownList = ""
+                toast("Connecting to ${ClientVpnService.shortName(ssid)}…")
+                askPerms(4)
+            }
+        }, onError = { toast(it) })
     }
 
     private fun forget(ssid: String) {
