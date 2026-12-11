@@ -61,6 +61,11 @@ class Clients {
         blocked -= ip
     }
 
+    /** Close every open connection (the internet side closes with it). Used when sharing stops. */
+    fun closeAll() {
+        map.values.forEach { ci -> ci.sockets.forEach { try { it.close() } catch (_: Exception) {} } }
+    }
+
     fun clear() {
         map.clear()
         blocked.clear()

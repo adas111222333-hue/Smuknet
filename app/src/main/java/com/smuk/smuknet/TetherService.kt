@@ -517,6 +517,8 @@ class TetherService : Service() {
         flushUsage()
         servers.forEach { it.stop() }
         servers.clear()
+        // close connections that are still open too, or they'd keep waking the mobile radio after stopping
+        devices.closeAll()
         dns.forEach { it.stop() }
         dns.clear()
         channel?.let { p2p.removeGroup(it, null) }
