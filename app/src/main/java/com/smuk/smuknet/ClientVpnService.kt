@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
@@ -12,6 +13,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +26,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.min
@@ -61,6 +65,37 @@ class ClientVpnService : VpnService() {
         @Volatile var uiVisible = false
         @Volatile private var tunnelUp = false
         private val history = ArrayDeque<Int>()
+
+        // ---- connection log: why each drop happened, so it can be tracked down
+        private val log = ArrayDeque<String>()
+        private var logLoaded = false
+        private val stamp = DateTimeFormatter.ofPattern("MMM d HH:mm:ss")
+
+        private fun loadLog(c: Context) {
+            if (logLoaded) return
+            logLoaded = true
+            (TetherService.prefs(c).getString("droplog", "") ?: "").split('\n').filter { it.isNotBlank() }
+                .forEach { log.addLast(it) }
+        }
+
+        fun addLog(c: Context, line: String) = synchronized(log) {
+            loadLog(c)
+            log.addLast("${LocalDateTime.now().format(stamp)} · $line")
+            while (log.size > 40) log.removeFirst()
+            TetherService.prefs(c).edit().putString("droplog", log.joinToString("\n")).apply()
+        }
+
+        /** Newest first. */
+        fun connectionLog(c: Context): List<String> = synchronized(log) {
+            loadLog(c)
+            log.toList().asReversed()
+        }
+
+        fun clearLog(c: Context) = synchronized(log) {
+            log.clear()
+            logLoaded = true
+            TetherService.prefs(c).edit().remove("droplog").apply()
+        }
 
         fun pingHistory(): List<Int> = synchronized(history) { history.toList() }
 
@@ -103,6 +138,10 @@ class ClientVpnService : VpnService() {
     private var pass = ""
     private var attempt = 0
     private var everConnected = false
+    private var linkUpAt = 0L   // when the current link came up
+    private var lostAt = 0L     // when it last dropped
+    @Volatile private var lastRssi = Int.MIN_VALUE
+    @Volatile private var lastFreq = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -265,6 +304,9 @@ class ClientVpnService : VpnService() {
         // after a reconnect the host's Wi-Fi is a new network object: point the VPN at it
         wifiNet?.let { try { setUnderlyingNetworks(arrayOf(it)) } catch (_: Exception) {} }
         val wasReconnect = everConnected
+        if (wasReconnect && lostAt > 0) addLog(this, "back after ${(System.currentTimeMillis() - lostAt) / 1000}s")
+        else if (!wasReconnect) addLog(this, "connected to ${shortName(ssid)}")
+        linkUpAt = System.currentTimeMillis()
         everConnected = true
         attempt = 0
         state = "On"
@@ -291,12 +333,44 @@ class ClientVpnService : VpnService() {
         while (!stopping && gen == myGen) {
             Thread.sleep(2000)
             if (stopping || gen != myGen) return
+            val net = wifiNet
+            val caps = net?.let { try { cm?.getNetworkCapabilities(it) } catch (_: Exception) { null } }
+            (caps?.transportInfo as? WifiInfo)?.let {
+                lastRssi = it.rssi
+                lastFreq = it.frequency
+            }
             fails = if (hostAnswers(1500)) 0 else fails + 1
-            if (fails >= 3) {
-                main.post { if (gen == myGen) linkDown("host stopped answering") }
+            // Wi-Fi still connected: give the host ~12 s before rejoining (a full rejoin is what
+            // makes apps notice). Wi-Fi gone: don't wait.
+            val wifiUp = caps != null
+            if (fails >= (if (wifiUp) 6 else 2)) {
+                main.post { if (gen == myGen) linkDown(if (wifiUp) "host stopped answering" else "lost") }
                 return
             }
         }
+    }
+
+    private fun linkInfo(): String {
+        val sig = if (lastRssi == Int.MIN_VALUE) "?" else "${((lastRssi + 100) * 2).coerceIn(0, 100)}%"
+        val band = when {
+            lastFreq > 4900 -> "5 GHz"
+            lastFreq > 0 -> "2.4 GHz"
+            else -> ""
+        }
+        return "signal $sig $band".trim()
+    }
+
+    /** Is this tablet also on some other Wi-Fi network with internet? (can fight over the radio) */
+    @Suppress("DEPRECATION")
+    private fun ownWifiOn(): Boolean = try {
+        val cm = cm
+        cm != null && cm.allNetworks.any { n ->
+            n != wifiNet && cm.getNetworkCapabilities(n)?.let {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } == true
+        }
+    } catch (_: Exception) {
+        false
     }
 
     /**
@@ -348,9 +422,21 @@ class ClientVpnService : VpnService() {
         }
         stopTunnel() // the VPN itself stays up, so apps wait instead of using this phone's own data
         clearPings()
+        val why = when (reason) {
+            "lost" -> "Android dropped the Wi-Fi link"
+            "not found" -> "couldn't see the host"
+            "host stopped answering" -> "host stopped answering (Wi-Fi still up)"
+            else -> reason
+        }
         if (attempt == 0) {
             drops++
-            alert("Lost connection to ${shortName(ssid)}", "Reconnecting automatically…", autoDismiss = false)
+            lostAt = System.currentTimeMillis()
+            val up = (lostAt - linkUpAt) / 1000
+            addLog(this, "DROP · $why · was up ${up / 60}m ${up % 60}s · ${linkInfo()}" +
+                (if (ownWifiOn()) " · tablet also on its own Wi-Fi" else ""))
+            alert("Lost connection to ${shortName(ssid)}", "$why — reconnecting…", autoDismiss = false)
+        } else if (reason != "not found") {
+            addLog(this, "retry failed · $why")
         }
         attempt++
         if (attempt > MAX_ATTEMPTS) {

@@ -44,6 +44,8 @@ class ConnectActivity : Activity() {
     private lateinit var pingSub: TextView
     private lateinit var graph: PingGraph
     private lateinit var liveStats: TextView
+    private lateinit var logCard: LinearLayout
+    private lateinit var logText: TextView
     private var lastRx = -1L
     private var lastTx = -1L
     private var lastT = 0L
@@ -129,6 +131,23 @@ class ConnectActivity : Activity() {
             addView(graph, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
             liveStats = text(14f, Ui.DIM).apply { setPadding(0, dp(10), 0, 0) }
             addView(liveStats)
+        }
+
+        // connection log
+        logCard = card("Connection log").apply {
+            logText = text(12f, Ui.DIM).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            addView(logText)
+            addView(text(13f, Ui.BLUE, true).apply {
+                text = "Clear log"
+                setPadding(0, dp(10), 0, 0)
+                setOnClickListener {
+                    ClientVpnService.clearLog(this@ConnectActivity)
+                    refresh()
+                }
+            })
         }
 
         col.addView(text(12f, Ui.DIM).apply {
@@ -489,6 +508,9 @@ class ConnectActivity : Activity() {
             lastT = 0
             lastRx = -1
         }
+        val entries = ClientVpnService.connectionLog(this)
+        logCard.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
+        logText.text = entries.take(15).joinToString("\n")
         ui.removeCallbacks(tick)
         ui.postDelayed(tick, 1000)
     }
