@@ -6,7 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
@@ -64,6 +66,8 @@ class TetherService : Service() {
         @Volatile var onCellular = false
         @Volatile var netType = ""
         val stats = Stats()
+        /** Sharing-side log: group up/down, channel, devices joining/leaving, screen, mobile data. */
+        val log = EventLog("hostlog")
         /** Devices using the connection (by IP), with data used and kick/unblock. */
         val devices = Clients()
         /** The app's screen is open — only then is ping measured just for showing it. */
@@ -128,6 +132,11 @@ class TetherService : Service() {
     private var ticks = 0
     private var lastClientAt = 0L
     private var knownDevices = mapOf<String, String>() // MAC -> name
+    private val joinedAt = mutableMapOf<String, Long>() // MAC -> when it joined
+    private var groupFreq = 0
+    private var groupGone = false
+    private var stopReason = ""
+    private var screenRx: BroadcastReceiver? = null
 
     private val net: () -> Network? = { cellular }
 
@@ -135,6 +144,7 @@ class TetherService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            if (stopReason.isEmpty()) stopReason = "stopped by you"
             stopSelf()
             return START_NOT_STICKY
         }
@@ -142,6 +152,8 @@ class TetherService : Service() {
         if (!running) {
             running = true
             stopping = false
+            stopReason = ""
+            if (intent == null) log.add(this, "RESTART · Android had killed SmukNet and restarted it")
             setup()
         }
         return START_STICKY
@@ -154,6 +166,9 @@ class TetherService : Service() {
         flushedBytes = stats.down.get() + stats.up.get()
         lastClientAt = System.currentTimeMillis()
         knownDevices = emptyMap()
+        joinedAt.clear()
+        groupFreq = 0
+        groupGone = false
         Usage.prune(this)
         SmukWidget.updateAll(this)
         Tiles.refresh(this)
@@ -167,6 +182,7 @@ class TetherService : Service() {
             .build()
         netCb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (cellular == null && state == "On") log.add(this@TetherService, "mobile data back")
                 cellular = network
                 onCellular = true
             }
@@ -175,6 +191,7 @@ class TetherService : Service() {
                 if (cellular == network) {
                     cellular = null
                     onCellular = false
+                    log.add(this@TetherService, "mobile data lost${if (netType.isNotEmpty()) " (was $netType)" else ""}")
                 }
             }
         }
@@ -187,6 +204,19 @@ class TetherService : Service() {
         wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "SmukNet::lowlat").apply {
             setReferenceCounted(false)
             acquire()
+        }
+
+        // screen on/off: Android may relax Wi-Fi when the screen goes off, so it's worth seeing next to drops
+        screenRx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                if (state != "On") return
+                log.add(c, if (i.action == Intent.ACTION_SCREEN_OFF) "screen off" else "screen on")
+            }
+        }.also {
+            registerReceiver(it, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            })
         }
 
         channel = p2p.initialize(this, mainLooper) { if (!stopping) fail("Wi-Fi Direct was shut off") }
@@ -278,6 +308,9 @@ class TetherService : Service() {
             }
             ssid = g.networkName ?: networkName(this)
             pass = g.passphrase ?: passphrase(this)
+            groupFreq = g.frequency
+            log.add(this, "sharing started · ${EventLog.channel(g.frequency)} · band setting ${band(this)}" +
+                (if (tries > 0) " (fell back to auto)" else "") + " · ${EventLog.screen(this)}")
             p2p.requestConnectionInfo(ch) { info ->
                 val go = info?.groupOwnerAddress ?: InetAddress.getByName("192.168.49.1")
                 thread { startServers(go) }
@@ -320,6 +353,7 @@ class TetherService : Service() {
         channel?.let { ch ->
             p2p.requestGroupInfo(ch) { g ->
                 if (stopping) return@requestGroupInfo
+                watchGroup(g)
                 val now = g?.clientList?.associate { it.deviceAddress to (it.deviceName ?: "") } ?: emptyMap()
                 wifiDevices = now.map { (mac, name) -> name to mac }
                 deviceAlerts(now)
@@ -339,11 +373,41 @@ class TetherService : Service() {
         main.postDelayed({ refreshLoop() }, 3000)
     }
 
+    /** Log when the Wi-Fi Direct group disappears/comes back or hops channel. */
+    private fun watchGroup(g: WifiP2pGroup?) {
+        if (g == null || !g.isGroupOwner) {
+            if (!groupGone) {
+                groupGone = true
+                log.add(this, "GROUP GONE · Android shut down the Wi-Fi Direct group · ${EventLog.screen(this)}")
+            }
+            return
+        }
+        if (groupGone) {
+            groupGone = false
+            log.add(this, "group back · ${EventLog.channel(g.frequency)}")
+        }
+        val f = g.frequency
+        if (f > 0 && groupFreq > 0 && f != groupFreq) {
+            log.add(this, "CHANNEL CHANGED · ${EventLog.channel(groupFreq)} → ${EventLog.channel(f)}")
+        }
+        if (f > 0) groupFreq = f
+    }
+
     private fun deviceAlerts(now: Map<String, String>) {
-        if (!prefs(this).getBoolean("device_alerts", true)) return
         val joined = now.keys - knownDevices.keys
         val left = knownDevices.keys - now.keys
         if (joined.isEmpty() && left.isEmpty()) return
+        val t = System.currentTimeMillis()
+        for (mac in joined) {
+            joinedAt[mac] = t
+            log.add(this, "${now[mac]?.takeIf { it.isNotBlank() } ?: mac} joined · ${now.size} on now")
+        }
+        for (mac in left) {
+            val was = joinedAt.remove(mac)?.let { " · was on ${EventLog.ago(t - it)}" } ?: ""
+            log.add(this, "LEFT · ${knownDevices[mac]?.takeIf { it.isNotBlank() } ?: mac}$was · " +
+                "${EventLog.channel(groupFreq)} · ${EventLog.screen(this)}")
+        }
+        if (!prefs(this).getBoolean("device_alerts", true)) return
         fun label(mac: String, name: String?) = name?.takeIf { it.isNotBlank() } ?: "A device"
         val title = when {
             joined.isNotEmpty() -> "${label(joined.first(), now[joined.first()])} connected"
@@ -374,8 +438,8 @@ class TetherService : Service() {
                 val stop = p.getBoolean("limit_stop", false)
                 alert(LIMIT_ALERT_ID, "Data limit reached", "${Usage.fmt(used)} of ${Usage.fmt(limit)} used this month" +
                     if (stop) " — sharing stopped" else "", autoDismiss = false)
-                if (stop) stopSelf()
-            } else if (p.getBoolean("limit_stop", false)) stopSelf()
+                if (stop) { stopReason = "data limit reached"; stopSelf() }
+            } else if (p.getBoolean("limit_stop", false)) { stopReason = "data limit reached"; stopSelf() }
         } else if (used >= limit * 8 / 10 && p.getString("warned80", "") != cycle) {
             p.edit().putString("warned80", cycle).apply()
             alert(LIMIT_ALERT_ID, "80% of your data limit used", "${Usage.fmt(used)} of ${Usage.fmt(limit)} this month", autoDismiss = false)
@@ -390,6 +454,7 @@ class TetherService : Service() {
         if (stats.conns.get() > 0) lastClientAt = now
         if (idleMin > 0 && clients == 0 && stats.conns.get() == 0 && now - lastClientAt > idleMin * 60_000L) {
             alert(STOP_ALERT_ID, "Sharing stopped", "No devices for $idleMin minutes", autoDismiss = false)
+            stopReason = "auto-stop: no devices for $idleMin min"
             stopSelf()
             return
         }
@@ -399,6 +464,7 @@ class TetherService : Service() {
             val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             if (!bm.isCharging && level in 1..batteryMin) {
                 alert(STOP_ALERT_ID, "Sharing stopped", "Battery at $level%", autoDismiss = false)
+                stopReason = "auto-stop: battery at $level%"
                 stopSelf()
             }
         }
@@ -476,6 +542,7 @@ class TetherService : Service() {
 
     private fun fail(msg: String) {
         state = "Error: $msg"
+        stopReason = "error: $msg"
         updateNotification()
         main.postDelayed({ stopSelf() }, 300)
     }
@@ -512,6 +579,9 @@ class TetherService : Service() {
     }
 
     override fun onDestroy() {
+        if (running) log.add(this, "sharing stopped · ${stopReason.ifEmpty { "app closed or Android stopped it" }}")
+        screenRx?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
+        screenRx = null
         stopping = true
         running = false
         flushUsage()

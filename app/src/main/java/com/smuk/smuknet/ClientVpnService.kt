@@ -145,6 +145,7 @@ class ClientVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            if (running) addLog(this, "stopped by you")
             shutdown(null)
             return START_NOT_STICKY
         }
@@ -304,8 +305,13 @@ class ClientVpnService : VpnService() {
         // after a reconnect the host's Wi-Fi is a new network object: point the VPN at it
         wifiNet?.let { try { setUnderlyingNetworks(arrayOf(it)) } catch (_: Exception) {} }
         val wasReconnect = everConnected
-        if (wasReconnect && lostAt > 0) addLog(this, "back after ${(System.currentTimeMillis() - lostAt) / 1000}s")
-        else if (!wasReconnect) addLog(this, "connected to ${shortName(ssid)}")
+        // grab signal + channel right away so the log line has them
+        (wifiNet?.let { try { cm?.getNetworkCapabilities(it) } catch (_: Exception) { null } }?.transportInfo as? WifiInfo)?.let {
+            lastRssi = it.rssi
+            lastFreq = it.frequency
+        }
+        if (wasReconnect && lostAt > 0) addLog(this, "back after ${(System.currentTimeMillis() - lostAt) / 1000}s · ${linkInfo()}")
+        else if (!wasReconnect) addLog(this, "connected to ${shortName(ssid)} · ${linkInfo()}")
         linkUpAt = System.currentTimeMillis()
         everConnected = true
         attempt = 0
@@ -352,12 +358,7 @@ class ClientVpnService : VpnService() {
 
     private fun linkInfo(): String {
         val sig = if (lastRssi == Int.MIN_VALUE) "?" else "${((lastRssi + 100) * 2).coerceIn(0, 100)}%"
-        val band = when {
-            lastFreq > 4900 -> "5 GHz"
-            lastFreq > 0 -> "2.4 GHz"
-            else -> ""
-        }
-        return "signal $sig $band".trim()
+        return "signal $sig · ${EventLog.channel(lastFreq)}"
     }
 
     /** Is this tablet also on some other Wi-Fi network with internet? (can fight over the radio) */
@@ -432,7 +433,7 @@ class ClientVpnService : VpnService() {
             drops++
             lostAt = System.currentTimeMillis()
             val up = (lostAt - linkUpAt) / 1000
-            addLog(this, "DROP · $why · was up ${up / 60}m ${up % 60}s · ${linkInfo()}" +
+            addLog(this, "DROP · $why · was up ${up / 60}m ${up % 60}s · ${linkInfo()} · ${EventLog.screen(this)}" +
                 (if (ownWifiOn()) " · tablet also on its own Wi-Fi" else ""))
             alert("Lost connection to ${shortName(ssid)}", "$why — reconnecting…", autoDismiss = false)
         } else if (reason != "not found") {
@@ -454,6 +455,7 @@ class ClientVpnService : VpnService() {
 
     private fun shutdown(error: String?) {
         if (stopping && !running) return
+        if (running && error != null) addLog(this, "stopped · $error")
         stopping = true
         gen++
         stopTunnel()
@@ -476,12 +478,16 @@ class ClientVpnService : VpnService() {
     }
 
     override fun onRevoke() { // VPN turned off from Android's settings
+        if (running) addLog(this, "STOPPED · VPN was turned off (another VPN took over, or Android settings)")
         shutdown(null)
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        if (running) shutdown(null)
+        if (running) {
+            addLog(this, "STOPPED · Android closed SmukNet")
+            shutdown(null)
+        }
         super.onDestroy()
     }
 

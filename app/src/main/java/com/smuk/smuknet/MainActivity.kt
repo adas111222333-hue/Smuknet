@@ -57,6 +57,8 @@ class MainActivity : Activity() {
     private lateinit var devicesCard: LinearLayout
     private lateinit var devicesHead: TextView
     private lateinit var devicesBox: LinearLayout
+    private lateinit var logCard: LinearLayout
+    private lateinit var logText: TextView
     private val deviceRows = HashMap<String, Triple<TextView, TextView, Button>>()
     private var deviceKey = ""
     private lateinit var usageToday: TextView
@@ -219,6 +221,28 @@ class MainActivity : Activity() {
                 text = "Long-press a device to name it. Kick = no internet for it until you unblock it."
                 setPadding(0, dp(8), 0, 0)
             })
+        }
+
+        // sharing log: why devices dropped, from this phone's side
+        logCard = card("Sharing log").apply {
+            logText = text(12f, Ui.DIM).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            addView(logText)
+            val row = LinearLayout(this@MainActivity).apply { setPadding(0, dp(10), 0, 0) }
+            row.addView(text(13f, Ui.BLUE, true).apply {
+                text = "Share log"
+                setOnClickListener { shareLog() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(text(13f, Ui.BLUE, true).apply {
+                text = "Clear log"
+                setOnClickListener {
+                    TetherService.log.clear(this@MainActivity)
+                    refresh(false)
+                }
+            })
+            addView(row)
         }
 
         // data usage
@@ -706,6 +730,21 @@ class MainActivity : Activity() {
 
     private val tick = Runnable { refresh() }
 
+    private fun shareLog() {
+        val entries = TetherService.log.entries(this)
+        if (entries.isEmpty()) {
+            toast("Log is empty — share for a bit first")
+            return
+        }
+        val header = "SmukNet sharing log\nSmukNet ${packageManager.getPackageInfo(packageName, 0).versionName} · " +
+            "${Build.MODEL} · Android ${Build.VERSION.RELEASE}\nnewest first:\n\n"
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SmukNet sharing log")
+            putExtra(Intent.EXTRA_TEXT, header + entries.joinToString("\n"))
+        }, "Share SmukNet log"))
+    }
+
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     private fun restartService() {
@@ -789,6 +828,9 @@ class MainActivity : Activity() {
         wifiCard.visibility = if (on && wifiConnected) View.VISIBLE else View.GONE
         refreshDevices(sharing)
         refreshUsage()
+        val entries = TetherService.log.entries(this)
+        logCard.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
+        logText.text = entries.take(15).joinToString("\n")
 
         val pm = getSystemService(PowerManager::class.java)
         batteryCard.visibility = if (pm.isIgnoringBatteryOptimizations(packageName)) View.GONE else View.VISIBLE
