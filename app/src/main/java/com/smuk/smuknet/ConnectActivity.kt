@@ -140,14 +140,19 @@ class ConnectActivity : Activity() {
                 setTextIsSelectable(true)
             }
             addView(logText)
-            addView(text(13f, Ui.BLUE, true).apply {
+            val row = LinearLayout(this@ConnectActivity).apply { setPadding(0, dp(10), 0, 0) }
+            row.addView(text(13f, Ui.BLUE, true).apply {
+                text = "Share log"
+                setOnClickListener { shareLog() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(text(13f, Ui.BLUE, true).apply {
                 text = "Clear log"
-                setPadding(0, dp(10), 0, 0)
                 setOnClickListener {
                     ClientVpnService.clearLog(this@ConnectActivity)
                     refresh()
                 }
             })
+            addView(row)
         }
 
         col.addView(text(12f, Ui.DIM).apply {
@@ -381,6 +386,23 @@ class ConnectActivity : Activity() {
                 askPerms(4)
             }
         }, onError = { toast(it) })
+    }
+
+    private fun shareLog() {
+        val entries = ClientVpnService.connectionLog(this)
+        if (entries.isEmpty()) {
+            toast("Log is empty — connect and let it run a bit first")
+            return
+        }
+        val header = "SmukNet ${packageManager.getPackageInfo(packageName, 0).versionName} · " +
+            "${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
+            "newest first:\n\n"
+        val text = header + entries.joinToString("\n")
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SmukNet connection log")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }, "Share SmukNet log"))
     }
 
     private fun forget(ssid: String) {
