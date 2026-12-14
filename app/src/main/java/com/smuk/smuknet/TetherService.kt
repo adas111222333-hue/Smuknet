@@ -153,7 +153,7 @@ class TetherService : Service() {
             running = true
             stopping = false
             stopReason = ""
-            if (intent == null) log.add(this, "RESTART · Android had killed SmukNet and restarted it")
+            if (intent == null) log.add(this, "RESTART · Android had killed SmukNet and restarted it · ${lastExitReason()}")
             setup()
         }
         return START_STICKY
@@ -371,6 +371,32 @@ class TetherService : Service() {
         }
         checkAutoStop()
         main.postDelayed({ refreshLoop() }, 3000)
+    }
+
+    /** Why Android last killed this app (Android 11+), e.g. "killed for memory" or the OEM's own reason. */
+    private fun lastExitReason(): String {
+        if (Build.VERSION.SDK_INT < 30) return "reason unknown"
+        return try {
+            val am = getSystemService(android.app.ActivityManager::class.java)
+            val e = am.getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull() ?: return "reason unknown"
+            val why = when (e.reason) {
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "low memory"
+                android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "user/OS force-stop"
+                android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "stopped from task manager"
+                android.app.ApplicationExitInfo.REASON_SIGNALED -> "killed by signal ${e.status}"
+                android.app.ApplicationExitInfo.REASON_CRASH -> "CRASH"
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+                android.app.ApplicationExitInfo.REASON_ANR -> "ANR (froze)"
+                android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "too much CPU/battery"
+                android.app.ApplicationExitInfo.REASON_FREEZER -> "frozen by Android"
+                android.app.ApplicationExitInfo.REASON_OTHER -> "other"
+                else -> "code ${e.reason}"
+            }
+            "why: $why" + (e.description?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") +
+                " · importance ${e.importance}"
+        } catch (_: Exception) {
+            "reason unknown"
+        }
     }
 
     /** Log when the Wi-Fi Direct group disappears/comes back or hops channel. */
