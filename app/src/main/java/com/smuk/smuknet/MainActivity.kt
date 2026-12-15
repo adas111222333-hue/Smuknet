@@ -281,7 +281,7 @@ class MainActivity : Activity() {
                 setPadding(0, dp(10), 0, 0)
                 setOnClickListener {
                     if (!AdBlock.enabled(this@MainActivity)) { toast("Turn the ad blocker on first"); return@setOnClickListener }
-                    toast("Updating ad list (~3 MB)…")
+                    toast("Updating ad list (~5 MB)…")
                     Thread {
                         val ok = AdBlock.update(applicationContext, null)
                         ui.post { toast(if (ok) "Ad list updated" else "Update failed: ${AdBlock.lastError}"); refresh(false) }
@@ -290,7 +290,7 @@ class MainActivity : Activity() {
             })
             addView(text(12f, Ui.DIM).apply {
                 text = "Blocks ad and tracker domains on every device using SmukNet, which also saves data. " +
-                    "Can't remove ads served by the site itself (YouTube, Twitch). List updates weekly (~3 MB)."
+                    "Uses HaGeZi Pro, a worldwide list (~230k domains). Can't remove ads served by the site itself (YouTube, Twitch). Updates weekly (~5 MB)."
                 setPadding(0, dp(8), 0, 0)
             })
         }

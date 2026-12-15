@@ -14,7 +14,12 @@ import kotlin.concurrent.thread
  * can't strip ads served from the same domain as the content (YouTube, Twitch, etc).
  */
 object AdBlock {
-    private const val LIST_URL = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+    /** HaGeZi Multi PRO: ~230k ad/tracker domains from sources all over the world, not just English sites. */
+    private const val LIST_ID = "hagezi-pro"
+    private val LIST_URLS = listOf(
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt",
+        "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+    )
     private const val FILE = "adblock.txt"
     private const val WEEK = 7L * 24 * 3600 * 1000
 
@@ -51,7 +56,8 @@ object AdBlock {
         thread(name = "adblock-load", isDaemon = true) {
             if (domains.isEmpty()) load(app)
             val age = listAge(app)
-            if (age < 0 || age > WEEK) {
+            val oldList = TetherService.prefs(app).getString("adblock_list", "") != LIST_ID
+            if (age < 0 || age > WEEK || oldList) {
                 // mobile data may take a moment to come up
                 for (i in 0 until 10) { if (net() != null) break; Thread.sleep(1000) }
                 update(app, net())
@@ -85,26 +91,18 @@ object AdBlock {
         updating = true
         lastError = ""
         try {
-            val url = URL(LIST_URL)
-            val conn = (net?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
-            val set = HashSet<String>(200_000)
-            conn.inputStream.bufferedReader().useLines { lines ->
-                for (line in lines) {
-                    // "0.0.0.0 ads.example.com  # comment"
-                    if (!line.startsWith("0.0.0.0 ")) continue
-                    val d = line.substring(8).substringBefore('#').trim().lowercase()
-                    if (d.isEmpty() || d == "0.0.0.0" || ' ' in d) continue
-                    set += d
-                }
+            var set: HashSet<String>? = null
+            for (u in LIST_URLS) {
+                set = try { download(u, net) } catch (e: Exception) { lastError = e.message ?: "download failed"; null }
+                if (set != null && set.size >= 1000) break
             }
-            conn.disconnect()
-            if (set.size < 1000) throw IllegalStateException("list looked broken")
+            if (set == null || set.size < 1000) throw IllegalStateException(lastError.ifEmpty { "list looked broken" })
+            lastError = ""
             val tmp = File(c.filesDir, "$FILE.tmp")
             tmp.bufferedWriter().use { w -> set.forEach { w.write(it); w.write("\n") } }
             tmp.renameTo(File(c.filesDir, FILE))
             domains = set
+            TetherService.prefs(c).edit().putString("adblock_list", LIST_ID).apply()
             return true
         } catch (e: Exception) {
             lastError = e.message ?: "download failed"
@@ -112,6 +110,29 @@ object AdBlock {
         } finally {
             updating = false
         }
+    }
+
+    private fun download(u: String, net: Network?): HashSet<String> {
+        val url = URL(u)
+        val conn = (net?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 30_000
+        val set = HashSet<String>(300_000)
+        try {
+            conn.inputStream.bufferedReader().useLines { lines ->
+                for (raw in lines) {
+                    // "ads.example.com" (also accepts hosts-file lines "0.0.0.0 ads.example.com")
+                    var d = raw.substringBefore('#').trim().lowercase()
+                    if (d.startsWith("0.0.0.0 ") || d.startsWith("127.0.0.1 ")) d = d.substringAfter(' ').trim()
+                    d = d.removePrefix("*.")
+                    if (d.isEmpty() || ' ' in d || '.' !in d) continue
+                    set += d
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        return set
     }
 
     /** True if this name (or a parent domain of it) is an ad/tracker domain. */
