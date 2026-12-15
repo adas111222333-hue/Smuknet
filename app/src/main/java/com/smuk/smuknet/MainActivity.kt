@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var devicesHead: TextView
     private lateinit var devicesBox: LinearLayout
     private lateinit var logCard: LinearLayout
+    private lateinit var adStatus: TextView
     private lateinit var logText: TextView
     private val deviceRows = HashMap<String, Triple<TextView, TextView, Button>>()
     private var deviceKey = ""
@@ -258,6 +259,40 @@ class MainActivity : Activity() {
             addView(usageMeter, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             usageBars = BarsView(this@MainActivity)
             addView(usageBars)
+        }
+
+        // ad blocker
+        card("Ad blocker").apply {
+            addView(Switch(this@MainActivity).apply {
+                text = "Block ads & trackers for connected devices"
+                textSize = 15f
+                setTextColor(Ui.TEXT)
+                isChecked = AdBlock.enabled(this@MainActivity)
+                setPadding(0, dp(6), 0, dp(6))
+                setOnCheckedChangeListener { _, c ->
+                    AdBlock.setEnabled(this@MainActivity, c, null)
+                    refresh(false)
+                }
+            })
+            adStatus = text(13f, Ui.DIM).apply { setPadding(0, dp(4), 0, 0) }
+            addView(adStatus)
+            addView(text(13f, Ui.BLUE, true).apply {
+                text = "Update list now"
+                setPadding(0, dp(10), 0, 0)
+                setOnClickListener {
+                    if (!AdBlock.enabled(this@MainActivity)) { toast("Turn the ad blocker on first"); return@setOnClickListener }
+                    toast("Updating ad list (~3 MB)…")
+                    Thread {
+                        val ok = AdBlock.update(applicationContext, null)
+                        ui.post { toast(if (ok) "Ad list updated" else "Update failed: ${AdBlock.lastError}"); refresh(false) }
+                    }.start()
+                }
+            })
+            addView(text(12f, Ui.DIM).apply {
+                text = "Blocks ad and tracker domains on every device using SmukNet, which also saves data. " +
+                    "Can't remove ads served by the site itself (YouTube, Twitch). List updates weekly (~3 MB)."
+                setPadding(0, dp(8), 0, 0)
+            })
         }
 
         // game boost
@@ -828,6 +863,15 @@ class MainActivity : Activity() {
         wifiCard.visibility = if (on && wifiConnected) View.VISIBLE else View.GONE
         refreshDevices(sharing)
         refreshUsage()
+        adStatus.text = when {
+            !AdBlock.enabled(this) -> "Off"
+            AdBlock.updating -> "Downloading ad list…"
+            AdBlock.count() == 0 -> if (AdBlock.lastError.isNotEmpty()) "Couldn't get the ad list: ${AdBlock.lastError}"
+                else "On · list downloads when sharing starts"
+            else -> "On · %,d domains".format(AdBlock.count()) +
+                (if (sharing) " · %,d blocked this session".format(AdBlock.blocked.get()) else "") +
+                AdBlock.listAge(this).takeIf { it >= 0 }?.let { " · list ${it / 86_400_000}d old" }.orEmpty()
+        }
         val entries = TetherService.log.entries(this)
         logCard.visibility = if (entries.isEmpty()) View.GONE else View.VISIBLE
         logText.text = entries.take(15).joinToString("\n")

@@ -47,6 +47,7 @@ class DnsForwarder(
     }
 
     fun query(q: ByteArray): ByteArray? {
+        AdBlock.answer(q)?.let { return it }
         for (server in upstream) {
             try {
                 DatagramSocket().use { u ->

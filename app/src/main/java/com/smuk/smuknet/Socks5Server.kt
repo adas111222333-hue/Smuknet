@@ -115,6 +115,7 @@ class Socks5Server(
     }
 
     private fun resolve(name: String): InetAddress {
+        if (AdBlock.isBlocked(name)) throw IOException("ad blocked")
         val now = System.currentTimeMillis()
         dnsCache[name]?.let { if (it.first > now) return it.second }
         val n = net()
@@ -198,6 +199,10 @@ class Socks5Server(
     }
 
     private fun connect(c: Socket, inp: InputStream, out: OutputStream, host: InetAddress, port: Int, ci: ClientInfo) {
+        if (AdBlock.blocksPort(port)) { // encrypted DNS would skip the ad blocker
+            reply(out, 2, null)
+            return
+        }
         val r = Socket()
         try {
             net()?.bindSocket(r)
@@ -295,6 +300,15 @@ class Socks5Server(
                     if (end - off < 2) continue
                     val port = ((d[off].toInt() and 0xff) shl 8) or (d[off + 1].toInt() and 0xff)
                     off += 2
+                    if (port == 53) {
+                        val blockedAnswer = AdBlock.answer(d, off, end - off)
+                        if (blockedAnswer != null) { // ad domain: answer "no such domain" ourselves
+                            val hdr = (if (dst is Inet4Address) byteArrayOf(0, 0, 0, 1) else byteArrayOf(0, 0, 0, 4)) +
+                                dst.address + byteArrayOf(0, 53)
+                            try { relay.send(DatagramPacket(hdr + blockedAnswer, hdr.size + blockedAnswer.size, pkt.socketAddress)) } catch (_: IOException) {}
+                            continue
+                        }
+                    } else if (AdBlock.blocksPort(port)) continue
                     try {
                         ext.send(DatagramPacket(d, off, end - off, dst, port))
                     } catch (e: IOException) {

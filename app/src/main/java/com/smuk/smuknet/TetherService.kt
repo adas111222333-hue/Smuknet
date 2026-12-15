@@ -197,6 +197,7 @@ class TetherService : Service() {
         }
         cm.requestNetwork(req, netCb!!)
         watchNetworkType()
+        AdBlock.start(this, net)
 
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmukNet::tether").apply { acquire() }
